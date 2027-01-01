@@ -37,7 +37,9 @@ function chaveProjeto(cwd) {
   return gitCommonDir(cwd) || gitCommonDir(__dirname) || path.resolve(cwd);
 }
 
-// true só para diretório existente dentro do checkout do projeto ou de um worktree dele (mesmo git common dir).
+// true só para diretório existente dentro do checkout do projeto ou de um worktree dele (mesmo git common dir);
+// sem identidade git em nenhum dos lados, vale o prefixo do caminho. Clone ou submódulo aninhado tem identidade
+// própria e fica de fora.
 function dentroDoProjeto(cwd, raiz) {
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return false;
   let realCwd;
@@ -49,10 +51,10 @@ function dentroDoProjeto(cwd, raiz) {
   } catch {
     return false;
   }
-  if (realCwd === realRaiz || realCwd.startsWith(`${realRaiz}${path.sep}`)) return true;
   const comumCwd = gitCommonDir(realCwd);
   const comumRaiz = gitCommonDir(realRaiz);
-  return Boolean(comumCwd && comumRaiz && comumCwd === comumRaiz);
+  if (comumCwd || comumRaiz) return Boolean(comumCwd && comumRaiz && comumCwd === comumRaiz);
+  return realCwd === realRaiz || realCwd.startsWith(`${realRaiz}${path.sep}`);
 }
 
 module.exports = { gitCommonDir, chaveProjeto, dentroDoProjeto };

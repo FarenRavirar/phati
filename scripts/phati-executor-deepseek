@@ -342,10 +342,15 @@ const fs = require('node:fs');
 const [input, output] = process.argv.slice(2);
 let texto = '', erros = [];
 const chamadas = [];
+const idsComErro = new Set();
 for (const linha of fs.readFileSync(input, 'utf8').split(/\r?\n/)) {
   if (!linha.trim()) continue;
   let evento; try { evento = JSON.parse(linha); } catch { continue; }
   if (evento.type === 'error') erros.push(evento.error?.message || evento.message || 'evento_error');
+  if (evento.type === 'tool_result' && evento.is_error === true) {
+    const id = evento.tool_use_id ?? evento.toolUseId ?? evento.part?.tool_use_id ?? evento.id;
+    if (typeof id === 'string') idsComErro.add(id);
+  }
   const candidato = evento.part?.text ?? evento.text ?? evento.message?.content;
   if (typeof candidato === 'string') texto += candidato;
   const parte = evento.part && typeof evento.part === 'object' ? evento.part : null;
@@ -353,17 +358,23 @@ for (const linha of fs.readFileSync(input, 'utf8').split(/\r?\n/)) {
     : (parte && typeof parte.name === 'string' ? parte.name : (typeof evento.tool === 'string' ? evento.tool : null));
   const entrada = parte && parte.state && typeof parte.state === 'object' ? parte.state.input
     : (parte && parte.input !== undefined ? parte.input : evento.input);
-  if (nome && entrada && typeof entrada === 'object' && !Array.isArray(entrada)) chamadas.push({ nome, entrada });
+  const status = parte && parte.state && typeof parte.state === 'object' ? parte.state.status : null;
+  const falhou = typeof status === 'string' && status !== 'completed' && status !== 'success';
+  if (!falhou && nome && entrada && typeof entrada === 'object' && !Array.isArray(entrada)) chamadas.push({ nome, entrada });
   if (Array.isArray(evento.message?.content)) {
     for (const bloco of evento.message.content) {
+      if (bloco && bloco.type === 'tool_result' && bloco.is_error === true && typeof bloco.tool_use_id === 'string') {
+        idsComErro.add(bloco.tool_use_id);
+      }
       if (bloco && bloco.type === 'tool_use' && bloco.input && typeof bloco.input === 'object' && !Array.isArray(bloco.input)) {
-        chamadas.push({ nome: bloco.name, entrada: bloco.input });
+        chamadas.push({ nome: bloco.name, entrada: bloco.input, ...(typeof bloco.id === 'string' ? { id: bloco.id } : {}) });
       }
     }
   }
 }
+const validas = chamadas.filter((chamada) => !(typeof chamada.id === 'string' && idsComErro.has(chamada.id)));
 fs.writeFileSync(output + '.text', texto); fs.writeFileSync(output + '.error', erros.join('\n'));
-fs.writeFileSync(output + '.chamadas', JSON.stringify(chamadas));
+fs.writeFileSync(output + '.chamadas', JSON.stringify(validas));
 NODE
 cat -- "$PARSED.text"
 if (( REVISOR )); then

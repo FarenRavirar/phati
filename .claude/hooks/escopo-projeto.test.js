@@ -33,6 +33,18 @@ test('gitCommonDir e dentroDoProjeto reconhecem checkout e worktree e recusam ou
     assert.equal(dentroDoProjeto(sub, repo), false);
     fs.mkdirSync(sub);
     assert.equal(dentroDoProjeto(sub, repo), true);
+    const aninhado = path.join(repo, 'aninhado');
+    fs.mkdirSync(aninhado);
+    assert.equal(git(aninhado, ['init', '-q']).status, 0);
+    fs.mkdirSync(path.join(aninhado, 'filho'));
+    assert.equal(dentroDoProjeto(aninhado, repo), false);
+    assert.equal(dentroDoProjeto(path.join(aninhado, 'filho'), repo), false);
+    const submodulo = path.join(repo, 'submodulo');
+    const gitdirModulo = path.join(base, 'modulos', 'sub');
+    fs.mkdirSync(submodulo);
+    fs.mkdirSync(gitdirModulo, { recursive: true });
+    fs.writeFileSync(path.join(submodulo, '.git'), `gitdir: ${path.relative(submodulo, gitdirModulo)}\n`);
+    assert.equal(dentroDoProjeto(submodulo, repo), false);
     assert.equal(dentroDoProjeto(outro, repo), false);
     assert.equal(dentroDoProjeto('relativo', repo), false);
     assert.equal(dentroDoProjeto(path.join(base, 'nao-existe'), repo), false);

@@ -41,8 +41,13 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
+[ -n "$NUM" ] || { [ -f ./gh-implicit ] && NUM="$(cat ./gh-implicit)"; }
 [ -n "$NUM" ] || NUM="\${PHATI_TEST_GH_IMPLICIT:-12}"
-printf '{"state":"%s","number":%s,"url":"https://github.com/%s/pull/%s"}\n' "\${PHATI_TEST_GH_STATE:-OPEN}" "$NUM" "$REPO" "$NUM"
+case "$REPO" in
+  */*/*) HOST="\${REPO%%/*}"; OWNER_REPO="\${REPO#*/}" ;;
+  *) HOST="github.com"; OWNER_REPO="$REPO" ;;
+esac
+printf '{"state":"%s","number":%s,"url":"https://%s/%s/pull/%s"}\n' "\${PHATI_TEST_GH_STATE:-OPEN}" "$NUM" "$HOST" "$OWNER_REPO" "$NUM"
 `); fs.chmodSync(gh, 0o755);
   const cwd = path.join(base, 'repo');
   fs.mkdirSync(cwd, { recursive: true });
@@ -812,5 +817,56 @@ test('infeliz: sem pedido, cwd fora de repo git continua negando leitura dentro 
     const repoHook = path.resolve(__dirname, '..', '..');
     rodar(prompt(fora, 'Corrija o parser', 'sessao-fora'));
     assert.equal(negado(rodar(skill(repoHook, 'rotina-revisao-pr', 'sessao-dentro'))), true);
+  });
+});
+
+test('infeliz: --repo/-R antes de pr bloqueia comentário em outro repositório', () => {
+  for (const flag of ['--repo', '-R']) comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    const saida = rodar({
+      hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash',
+      tool_input: { command: `gh ${flag} outro/repo pr comment 12 --body '@codex review'` },
+    });
+    assert.equal(negado(saida), true, flag);
+    assert.match(saida.hookSpecificOutput.permissionDecisionReason, /outro\/repo/, flag);
+  });
+});
+
+test('infeliz: URL com outro host consulta a PR no host informado', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    const saida = rodar({
+      hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash',
+      tool_input: { command: "gh pr comment https://git.exemplo.com/octo/repo/pull/12 --body '@codex review'" },
+    });
+    assert.equal(negado(saida), true);
+    assert.match(saida.hookSpecificOutput.permissionDecisionReason, /git\.exemplo\.com/);
+  });
+});
+
+test('infeliz: comentário implícito consulta a PR no diretório efetivo do gh', () => {
+  comEstado(({ rodar, cwd, base }) => {
+    const outro = path.join(base, 'outro-worktree');
+    fs.mkdirSync(outro, { recursive: true });
+    fs.writeFileSync(path.join(outro, 'gh-implicit'), '13\n');
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    const saida = rodar({
+      hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash',
+      tool_input: { command: `cd '${outro}' && gh pr comment --body '@codex review'` },
+    });
+    assert.equal(negado(saida), true);
+    assert.match(saida.hookSpecificOutput.permissionDecisionReason, /PR #12.*PR #13/);
+  });
+});
+
+test('infeliz: comentário implícito com diretório do gh indeterminável nega', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    const saida = rodar({
+      hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash',
+      tool_input: { command: "cd \"$DESTINO\" && gh pr comment --body '@codex review'" },
+    });
+    assert.equal(negado(saida), true);
+    assert.match(saida.hookSpecificOutput.permissionDecisionReason, /diretório/);
   });
 });

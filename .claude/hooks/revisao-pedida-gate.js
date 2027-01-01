@@ -53,6 +53,17 @@ const PRE_COMMIT = /pre-?commit/;
 const RESPOSTA_CURTA = /^(sim|continue|continua|ok|isso|segue|pode seguir)[.!]?$/;
 const MENCAO_BOT = /@(?:codex|coderabbitai)\b/i;
 const GH_PR_COMMENT = /\bgh\s+pr\s+comment\b/i;
+const COM_VALOR_COMENTARIO = new Set(['--body', '-b', '--body-file', '-F', '--editor', '-e']);
+
+// Índice de `pr comment` nos argumentos do gh, aceitando opções globais (--repo/-R) antes de `pr`.
+function indicePrComment(v) {
+  for (let i = 0; i < v.length; i++) {
+    const t = v[i];
+    if (t === '--repo' || t === '-R' || COM_VALOR_COMENTARIO.has(t)) { i++; continue; }
+    if (t === 'pr' && v[i + 1] === 'comment') return i;
+  }
+  return -1;
+}
 
 // Menção ao executor ou ao teste com codex que não cita alvo explícito de revisão: não é pedido nem revogação.
 function foraDoPedido(t) {
@@ -84,38 +95,46 @@ function identidadeDeUrl(url) {
 }
 
 // Alvo de `gh pr comment ...`: número/URL explícito, repositório (`--repo`/`-R`) ou nada (implícito da branch).
-function alvoDoComentario(cmd) {
+// Devolve também os diretórios efetivos do comando (`cwds`), para consultar a PR implícita no lugar certo.
+function alvoDoComentario(cmd, cwd) {
   let alvo = null;
-  const COM_VALOR = new Set(['--body', '-b', '--body-file', '-F', '--editor', '-e']);
+  const base = typeof cwd === 'string' && cwd ? cwd : null;
   try {
-    percorrer(cmd, [null], (c) => {
+    percorrer(cmd, [base], (c) => {
       if (alvo !== null || c.nome !== 'gh') return;
       const v = c.palavras.map((p) => p.v);
-      const i = v.indexOf('pr');
-      if (i < 0 || v[i + 1] !== 'comment') return;
-      const achado = { numero: null, repo: null };
-      for (let k = i + 2; k < v.length; k++) {
+      const i = indicePrComment(v);
+      if (i < 0) return;
+      const achado = { numero: null, repo: null, cwds: c.cwds };
+      for (let k = 0; k < v.length; k++) {
         const t = v[k];
+        if (COM_VALOR_COMENTARIO.has(t)) { k++; continue; }
         if (t === '--repo' || t === '-R') { achado.repo = v[k + 1] || null; k++; continue; }
         if (t.startsWith('--repo=')) { achado.repo = t.slice('--repo='.length) || null; continue; }
         if (t.startsWith('-R=')) { achado.repo = t.slice(3) || null; continue; }
-        if (COM_VALOR.has(t)) { k++; continue; }
+      }
+      for (let k = i + 2; k < v.length; k++) {
+        const t = v[k];
+        if (COM_VALOR_COMENTARIO.has(t)) { k++; continue; }
         if (t.startsWith('-')) continue;
         const url = identidadeDeUrl(t);
-        if (url) { achado.repo = url.repoGh; achado.numero = url.numero; continue; }
+        if (url) { achado.repo = url.repo; achado.numero = url.numero; continue; }
         if (/^\d+$/.test(t) && achado.numero === null) achado.numero = Number(t);
       }
       alvo = achado;
     });
   } catch {
-    const trecho = semAcento(cmd).match(/\bgh\s+pr\s+comment\b([^\n]*)/);
+    const trecho = semAcento(cmd).match(/\bgh\b([^\n]*?)\bpr\s+comment\b([^\n]*)/i);
     if (trecho) {
-      const repo = trecho[1].match(/(?:--repo|-R)\s+(\S+)/);
-      const url = trecho[1].match(/(?:^|\/)([^/\s]+\/[^/\s]+)\/pull\/(\d+)(?:$|[?#\s])/);
-      const numero = trecho[1].match(/(?:^|\s)(\d+)(?=\s|$)/);
+      const repoAntes = trecho[1].match(/(?:--repo|-R)\s+(\S+)/);
+      const repoDepois = trecho[2].match(/--repo=(\S+)|(?:--repo|-R)\s+(\S+)/);
+      const url = trecho[2].match(/https?:\/\/[^\s'"]+\/pull\/\d+/);
+      const ident = url ? identidadeDeUrl(url[0]) : null;
+      const numero = trecho[2].match(/(?:^|\s)(\d+)(?=\s|$)/);
       alvo = {
-        numero: url ? Number(url[2]) : (numero ? Number(numero[1]) : null),
-        repo: url ? url[1] : (repo ? repo[1] : null),
+        numero: ident ? ident.numero : (numero ? Number(numero[1]) : null),
+        repo: ident ? ident.repo : ((repoDepois && (repoDepois[1] || repoDepois[2])) || (repoAntes && repoAntes[1]) || null),
+        cwds: null,
       };
     }
   }
@@ -213,8 +232,7 @@ function ehComentarioDeBot(cmd) {
     percorrer(cmd, [null], (c) => {
       if (comando || c.nome !== 'gh') return;
       const v = c.palavras.map((p) => p.v);
-      const i = v.indexOf('pr');
-      comando = i >= 0 && v[i + 1] === 'comment';
+      comando = indicePrComment(v) >= 0;
     });
   } catch {
     comando = GH_PR_COMMENT.test(cmd);
@@ -288,18 +306,26 @@ function decidir(entrada, home = os.homedir()) {
   const cwd = typeof entrada.cwd === 'string' && entrada.cwd ? entrada.cwd : undefined;
   const ehBash = entrada.tool_name === 'Bash';
   const comando = ehBash && entrada.tool_input && typeof entrada.tool_input.command === 'string' ? entrada.tool_input.command : '';
-  const alvoComando = ehBash ? alvoDoComentario(comando) : null;
+  const alvoComando = ehBash ? alvoDoComentario(comando, cwd) : null;
+  let cwdConsulta = cwd;
+  if (ehBash) {
+    const dirs = alvoComando?.cwds;
+    if (!Array.isArray(dirs) || dirs.length !== 1 || typeof dirs[0] !== 'string' || !dirs[0]) {
+      return { motivo: '[revisao-pedida-gate] diretório do comando gh indeterminável; revisão bloqueada.' };
+    }
+    cwdConsulta = dirs[0];
+  }
   // Alvo real da ação: no comentário, número/URL/repo explícitos ou a PR da branch atual; na skill, a PR ligada.
   const alvo = ehBash
     ? { numero: alvoComando?.numero ?? null, repo: alvoComando?.repo ?? null }
     : { numero: pedido.pr ?? null, repo: null };
-  const consulta = consultarPR(alvo, cwd);
+  const consulta = consultarPR(alvo, cwdConsulta);
   if (consulta.erro) return { motivo: `[revisao-pedida-gate] ${consulta.erro}` };
   if (consulta.state !== 'OPEN') return { motivo: `[revisao-pedida-gate] PR #${consulta.numero} está ${consulta.state}; pedido invalidado.` };
   let pedidoNumero = pedido.pr ?? null;
   let pedidoRepo = pedido.repo ?? null;
   if (pedidoNumero && !pedidoRepo) {
-    const propria = consultarPR({ numero: pedidoNumero }, cwd);
+    const propria = consultarPR({ numero: pedidoNumero }, cwdConsulta);
     if (propria.erro) return { motivo: `[revisao-pedida-gate] ${propria.erro}` };
     if (propria.state !== 'OPEN') return { motivo: `[revisao-pedida-gate] PR #${propria.numero} está ${propria.state}; pedido invalidado.` };
     pedidoNumero = propria.numero;

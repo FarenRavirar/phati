@@ -25,13 +25,30 @@ function ehObjeto(valor) {
   return valor !== null && typeof valor === 'object' && !Array.isArray(valor);
 }
 
+// Quoting POSIX para um argumento de shell (aspas simples, com '\\'' para aspas internas).
+function citarShell(texto) {
+  return `'${String(texto).replace(/'/g, "'\\''")}'`;
+}
+
+function substituirComandoShell(texto, home, raiz) {
+  return String(texto).replace(/(^|\s)([^\s]*__PHATI_(?:RAIZ|HOME)__[^\s]*)/g,
+    (_, antes, alvo) => antes + citarShell(substituir(alvo, home, raiz)));
+}
+
 // Substitui os marcadores já nos valores interpretados do JSON; JSON.stringify cuida do escape.
-function substituirValor(valor, home, raiz) {
-  if (typeof valor === 'string') return substituir(valor, home, raiz);
-  if (Array.isArray(valor)) return valor.map((item) => substituirValor(item, home, raiz));
+// Em comandos de hook, o caminho do script vira um argumento de shell citado.
+function substituirValor(valor, home, raiz, citarComando = false, chavePai = null) {
+  if (typeof valor === 'string') {
+    return citarComando && chavePai === 'command'
+      ? substituirComandoShell(valor, home, raiz)
+      : substituir(valor, home, raiz);
+  }
+  if (Array.isArray(valor)) return valor.map((item) => substituirValor(item, home, raiz, citarComando, chavePai));
   if (ehObjeto(valor)) {
     const saida = {};
-    for (const [chave, item] of Object.entries(valor)) saida[chave] = substituirValor(item, home, raiz);
+    for (const [chave, item] of Object.entries(valor)) {
+      saida[chave] = substituirValor(item, home, raiz, citarComando, chave);
+    }
     return saida;
   }
   return valor;
@@ -146,16 +163,20 @@ function mesclarPermissoes(listaExistente, legado, listaModelo) {
     existentes.push({ action: entrada.action, resource: entrada.resource, effect: efeitoPorChave.get(k).effect });
   }
   const novos = new Map();
+  const ordemModelo = [];
+  const modeloRestringe = new Set();
   const adicionarModelo = (entrada) => {
     if (!ehObjeto(entrada)) return;
     const { action, resource, effect } = entrada;
     if (typeof action !== 'string' || typeof resource !== 'string' || typeof effect !== 'string') return;
     const k = chave(entrada);
+    if (!ordemModelo.includes(k)) ordemModelo.push(k);
     const indice = indicesExistentes.get(k);
     if (indice !== undefined) {
       const atual = existentes[indice];
       const escolhido = efeitoMaisRestrito(atual, entrada);
       existentes[indice] = { action: atual.action, resource: atual.resource, effect: escolhido.effect };
+      if (effect === 'deny' || effect === 'ask') modeloRestringe.add(k);
       return;
     }
     const pendente = novos.get(k);
@@ -169,13 +190,39 @@ function mesclarPermissoes(listaExistente, legado, listaModelo) {
   if (Array.isArray(listaModelo)) {
     for (const entrada of listaModelo) adicionarModelo(entrada);
   }
-  const novosAntes = [];
-  const novosDepois = [];
-  for (const entrada of novos.values()) {
-    if (entrada.effect === 'allow') novosAntes.push(entrada);
-    else novosDepois.push(entrada);
+  // A restrição do modelo em regra já existente só vai para o fim quando alguma regra posterior mais
+  // frouxa pode anulá-la (o OpenCode usa a última regra que casa).
+  const acoesColidem = (a, b) => a === b || a === '*' || b === '*';
+  const recursosColidem = (a, b) => a === b || a === '*' || b === '*' || a.includes('*') || b.includes('*');
+  const movidas = new Map();
+  for (const k of modeloRestringe) {
+    const indice = indicesExistentes.get(k);
+    if (indice === undefined) continue;
+    const atual = existentes[indice];
+    const peso = ORDEM_EFEITO[atual.effect] || 0;
+    const anulada = existentes.some((outra, j) => j > indice
+      && (ORDEM_EFEITO[outra.effect] || 0) < peso
+      && acoesColidem(atual.action, outra.action)
+      && recursosColidem(atual.resource, outra.resource));
+    if (anulada) movidas.set(k, atual);
   }
-  return [...novosAntes, ...existentes, ...novosDepois];
+  const existentesFinais = existentes.filter((entrada) => !movidas.has(chave(entrada)));
+  const novosAntes = [];
+  const restricoesFinais = [];
+  const incluidas = new Set();
+  for (const k of ordemModelo) {
+    if (incluidas.has(k)) continue;
+    if (movidas.has(k)) {
+      restricoesFinais.push(movidas.get(k));
+      incluidas.add(k);
+    } else if (novos.has(k)) {
+      const entrada = novos.get(k);
+      if (entrada.effect === 'allow') novosAntes.push(entrada);
+      else restricoesFinais.push(entrada);
+      incluidas.add(k);
+    }
+  }
+  return [...novosAntes, ...existentesFinais, ...restricoesFinais];
 }
 
 function mesclarJson(existente, modelo) {
@@ -202,9 +249,76 @@ function tirarQuebrasFinais(texto) {
   return texto.slice(0, fim);
 }
 
-const RE_CABECALHO_TABELA = /^\s*\[([^[\]]+)\]\s*(?:#.*)?$/;
-const RE_CABECALHO_TABELA_ARRAY = /^\s*\[\[([^[\]]+)\]\]\s*(?:#.*)?$/;
 const RE_CHAVE_TOML = /^(\s*)((?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*)\s*=/;
+
+// Lê uma chave TOML (segmentos separados por ponto, com aspas simples/duplas) a partir de `inicio`.
+// Colchetes e pontos dentro de nome entre aspas fazem parte do segmento, não são delimitadores.
+function lerChaveToml(texto, inicio) {
+  const partes = [];
+  let i = inicio;
+  const pularEspaco = () => { while (i < texto.length && /[ \t]/.test(texto[i])) i += 1; };
+  for (;;) {
+    pularEspaco();
+    if (i >= texto.length) return null;
+    const c = texto[i];
+    let segmento;
+    if (c === '"') {
+      let fim = i + 1;
+      let bruto = '"';
+      let fechou = false;
+      while (fim < texto.length) {
+        const d = texto[fim];
+        if (d === '\\') {
+          if (fim + 1 >= texto.length) return null;
+          bruto += d + texto[fim + 1];
+          fim += 2;
+          continue;
+        }
+        bruto += d;
+        fim += 1;
+        if (d === '"') { fechou = true; break; }
+      }
+      if (!fechou) return null;
+      try { segmento = JSON.parse(bruto); } catch { return null; }
+      i = fim;
+    } else if (c === "'") {
+      const fim = texto.indexOf("'", i + 1);
+      if (fim === -1) return null;
+      segmento = texto.slice(i + 1, fim);
+      i = fim + 1;
+    } else {
+      const m = /^[A-Za-z0-9_-]+/.exec(texto.slice(i));
+      if (!m) return null;
+      segmento = m[0];
+      i += segmento.length;
+    }
+    partes.push(segmento);
+    pularEspaco();
+    if (texto[i] === '.') { i += 1; continue; }
+    return { segmentos: partes, fim: i };
+  }
+}
+
+// Cabeçalho de tabela TOML (`[a]`, `[[a]]`), com comentário opcional no fim; null se não for cabeçalho válido.
+function lerCabecalhoToml(linha) {
+  let i = 0;
+  while (i < linha.length && /[ \t]/.test(linha[i])) i += 1;
+  if (linha[i] !== '[') return null;
+  const cabecalhoArray = linha[i + 1] === '[';
+  const chave = lerChaveToml(linha, i + (cabecalhoArray ? 2 : 1));
+  if (!chave) return null;
+  i = chave.fim;
+  if (cabecalhoArray) {
+    if (linha[i] !== ']' || linha[i + 1] !== ']') return null;
+    i += 2;
+  } else {
+    if (linha[i] !== ']') return null;
+    i += 1;
+  }
+  while (i < linha.length && /[ \t]/.test(linha[i])) i += 1;
+  if (i < linha.length && linha[i] !== '#') return null;
+  return { segmentos: chave.segmentos, cabecalhoArray };
+}
 
 function normalizarChaveToml(bruta) {
   const partes = [];
@@ -357,7 +471,7 @@ function analisarBlocosToml(texto, arquivo = 'config.toml') {
   const normalizado = tirarQuebrasFinais(String(texto).replaceAll('\r\n', '\n'));
   const linhas = normalizado === '' ? [] : normalizado.split('\n');
   const blocos = [];
-  let atual = { cabecalho: null, cabecalhoArray: false, linhas: [], entradas: [] };
+  let atual = { cabecalho: null, cabecalhoId: null, cabecalhoArray: false, linhas: [], entradas: [] };
   const adicionarEntrada = (chave, linhasEntrada) => {
     atual.entradas.push({ chave, linhas: linhasEntrada });
     atual.linhas.push(...linhasEntrada);
@@ -365,21 +479,19 @@ function analisarBlocosToml(texto, arquivo = 'config.toml') {
   let i = 0;
   while (i < linhas.length) {
     const linha = linhas[i];
-    const cabecalhoArray = RE_CABECALHO_TABELA_ARRAY.exec(linha);
-    const cabecalhoTabela = cabecalhoArray ? null : RE_CABECALHO_TABELA.exec(linha);
-    if (cabecalhoArray || cabecalhoTabela) {
+    if (/^\s*\[/.test(linha)) {
+      const cabecalho = lerCabecalhoToml(linha);
+      if (!cabecalho) throw new Error(`TOML inválido em ${arquivo}: ${linha.trim()}`);
       blocos.push(atual);
       atual = {
-        cabecalho: (cabecalhoArray || cabecalhoTabela)[1].trim(),
-        cabecalhoArray: Boolean(cabecalhoArray),
+        cabecalho: cabecalho.segmentos,
+        cabecalhoId: JSON.stringify(cabecalho.segmentos),
+        cabecalhoArray: cabecalho.cabecalhoArray,
         linhas: [linha],
         entradas: [],
       };
       i += 1;
       continue;
-    }
-    if (/^\s*\[/.test(linha)) {
-      throw new Error(`TOML inválido em ${arquivo}: ${linha.trim()}`);
     }
     if (/^\s*(?:#.*)?$/.test(linha)) {
       adicionarEntrada(null, [linha]);
@@ -435,8 +547,10 @@ function validarToml(texto, arquivo = 'config.toml') {
   const tabelas = new Set();
   for (const bloco of blocos) {
     if (bloco.cabecalho !== null && !bloco.cabecalhoArray) {
-      if (tabelas.has(bloco.cabecalho)) throw new Error(`TOML inválido em ${arquivo}: tabela duplicada ${bloco.cabecalho}`);
-      tabelas.add(bloco.cabecalho);
+      if (tabelas.has(bloco.cabecalhoId)) {
+        throw new Error(`TOML inválido em ${arquivo}: tabela duplicada ${bloco.cabecalho.join('.')}`);
+      }
+      tabelas.add(bloco.cabecalhoId);
     }
     const chaves = new Set();
     for (const entrada of bloco.entradas) {
@@ -449,10 +563,11 @@ function validarToml(texto, arquivo = 'config.toml') {
 }
 
 function mesclarConfigToml(existente, modelo, arquivo = 'config.toml') {
-  const blocosModelo = separarBlocosToml(modelo, arquivo).filter((b) => b.cabecalho?.startsWith('mcp_servers.'));
+  const blocosModelo = separarBlocosToml(modelo, arquivo).filter((b) => b.cabecalho
+    && !b.cabecalhoArray && b.cabecalho.length > 1 && b.cabecalho[0] === 'mcp_servers');
   if (blocosModelo.length === 0) throw new Error('modelo de config.toml sem tabelas mcp_servers');
-  const nomesModelo = new Set(blocosModelo.map((b) => b.cabecalho));
-  const mapaModelo = new Map(blocosModelo.map((b) => [b.cabecalho, b]));
+  const nomesModelo = new Set(blocosModelo.map((b) => b.cabecalhoId));
+  const mapaModelo = new Map(blocosModelo.map((b) => [b.cabecalhoId, b]));
 
   if (existente === null) {
     const soModelo = blocosModelo
@@ -471,11 +586,11 @@ function mesclarConfigToml(existente, modelo, arquivo = 'config.toml') {
   };
   const substituidos = new Set();
   for (const bloco of blocos) {
-    if (bloco.cabecalho && nomesModelo.has(bloco.cabecalho)) {
-      if (!substituidos.has(bloco.cabecalho)) {
+    if (bloco.cabecalhoId && !bloco.cabecalhoArray && nomesModelo.has(bloco.cabecalhoId)) {
+      if (!substituidos.has(bloco.cabecalhoId)) {
         garantirVazia();
-        adicionar(linhasSemFimVazio(mesclarBlocoToml(bloco, mapaModelo.get(bloco.cabecalho))));
-        substituidos.add(bloco.cabecalho);
+        adicionar(linhasSemFimVazio(mesclarBlocoToml(bloco, mapaModelo.get(bloco.cabecalhoId))));
+        substituidos.add(bloco.cabecalhoId);
       }
       continue;
     }
@@ -485,7 +600,7 @@ function mesclarConfigToml(existente, modelo, arquivo = 'config.toml') {
     adicionar(linhas);
   }
   for (const bloco of blocosModelo) {
-    if (substituidos.has(bloco.cabecalho)) continue;
+    if (substituidos.has(bloco.cabecalhoId)) continue;
     garantirVazia();
     adicionar(linhasSemFimVazio(bloco.linhas));
   }
@@ -546,7 +661,7 @@ function desejadoDoModelo(tipo, textoModelo, existente, destino, home, raiz) {
   }
   if (tipo === 'toml-mcp') return mesclarConfigToml(existente, substituirToml(textoModelo, home, raiz), destino);
   if (tipo === 'hooks') {
-    const modelo = substituirValor(lerJson(textoModelo, destino), home, raiz);
+    const modelo = substituirValor(lerJson(textoModelo, destino), home, raiz, true);
     if (existente === null) return `${JSON.stringify(modelo, null, 2)}\n`;
     const atual = lerJson(existente, destino);
     if (!ehObjeto(atual)) throw new Error(`hooks.json deve ser objeto: ${destino}`);

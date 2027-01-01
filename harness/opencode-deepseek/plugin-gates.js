@@ -42,6 +42,20 @@ export default {
   id: 'phati.gates',
   async setup(ctx) {
     const { adaptar } = require(__PHATI_RAIZ__ + '/.claude/hooks/adaptador-executor.js');
+    const pendentes = new Map();
+    const contextoDe = (id) => {
+      if (!id) return '';
+      const lista = pendentes.get(id);
+      if (!lista || !lista.length) return '';
+      pendentes.delete(id);
+      return lista.join('\n\n');
+    };
+    const enfileirar = (id, texto) => {
+      if (!id || typeof texto !== 'string' || !texto) return;
+      const lista = pendentes.get(id) || [];
+      lista.push(texto);
+      pendentes.set(id, lista);
+    };
     await ctx.tool.hook('execute.before', (event) => {
       const ferramenta = event?.tool;
       const nome = NOMES[ferramenta];
@@ -57,6 +71,13 @@ export default {
       if (typeof veredito.updatedInput?.command === 'string' && event.input && typeof event.input === 'object') {
         event.input.command = veredito.updatedInput.command;
       }
+      if (veredito.additionalContext) enfileirar(event?.sessionID, veredito.additionalContext);
     });
+    if (ctx.session && typeof ctx.session.hook === 'function') {
+      await ctx.session.hook('context', (event) => {
+        const texto = contextoDe(event?.sessionID);
+        if (texto && Array.isArray(event.system)) event.system.push({ type: 'text', text: texto });
+      });
+    }
   },
 };

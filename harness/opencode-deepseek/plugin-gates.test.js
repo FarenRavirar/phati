@@ -66,6 +66,27 @@ async function montar(mod, directory) {
   return hooks;
 }
 
+async function montarComSessao(mod, directory) {
+  const hooks = {};
+  const hooksSessao = {};
+  await mod.default.setup({
+    location: { directory },
+    tool: {
+      hook: async (nome, cb) => {
+        hooks[nome] = cb;
+        return { async dispose() {} };
+      },
+    },
+    session: {
+      hook: async (nome, cb) => {
+        hooksSessao[nome] = cb;
+        return { async dispose() {} };
+      },
+    },
+  });
+  return { hooks, hooksSessao };
+}
+
 test('execute.before nega e permite com hook_event_name e a sessão real fornecida', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-plugin-harness-'));
   try {
@@ -191,6 +212,52 @@ test('execute.before integrado nega edição sem executor e permite com executor
     await comEnvAsync({ PHATI_EXECUTOR_ATIVO: '1', PHATI_SESSION_ID: 'sess-integracao' }, async () => {
       await hooks['execute.before'](evento);
     });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('execute.before entrega additionalContext no hook context da sessão', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-plugin-harness-contexto-'));
+  try {
+    const mod = await carregarComStub(dir);
+    const { hooks, hooksSessao } = await montarComSessao(mod, dir);
+    globalThis.__phatiStubAdaptar = () => ({ decisao: 'allow', additionalContext: 'lembrete do gate' });
+    await hooks['execute.before']({ tool: 'shell', input: { command: 'node --test' }, sessionID: 'ses-ctx' });
+    assert.equal(typeof hooksSessao.context, 'function');
+    const ev = { sessionID: 'ses-ctx', system: [] };
+    await hooksSessao.context(ev);
+    assert.equal(ev.system.length, 1);
+    assert.equal(ev.system[0].type, 'text');
+    assert.match(ev.system[0].text, /lembrete do gate/);
+    const ev2 = { sessionID: 'ses-ctx', system: [] };
+    await hooksSessao.context(ev2);
+    assert.deepEqual(ev2.system, []);
+    const evOutra = { sessionID: 'ses-outra', system: [] };
+    await hooksSessao.context(evOutra);
+    assert.deepEqual(evOutra.system, []);
+  } finally {
+    delete globalThis.__phatiStubAdaptar;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('execute.before integrado entrega o lembrete-suite-teste ao contexto da sessão', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-plugin-harness-lembrete-'));
+  try {
+    const mod = await carregarReal(dir);
+    const { hooks, hooksSessao } = await montarComSessao(mod, RAIZ);
+    await comEnvAsync({
+      PHATI_EXECUTOR_ATIVO: '1',
+      PHATI_SESSION_ID: undefined,
+      PHATI_SUITE_LOCAL: 'mantenedor',
+      PHATI_APROVADOS: 'node --test',
+    }, async () => {
+      await hooks['execute.before']({ tool: 'shell', input: { command: 'node --test' }, sessionID: 'ses-lembrete' });
+    });
+    const ev = { sessionID: 'ses-lembrete', system: [] };
+    await hooksSessao.context(ev);
+    assert.ok(ev.system.some((bloco) => /suíte completa/.test(bloco.text)), JSON.stringify(ev.system));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

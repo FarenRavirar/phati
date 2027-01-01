@@ -39,6 +39,18 @@ if [ "$FAKE_MODO" = revisor ] || [ "$FAKE_MODO" = revisor-contagem-meio ] || [ "
   if [ "$FAKE_MODO" = revisor-contagem-meio ]; then echo '{"type":"text","part":{"text":"bloqueantes: 0\\nainda revisando\\n"}}'; exit 0; fi
   echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0
 fi
+if [ "$FAKE_MODO" = revisor-erro-ferramenta ]; then
+  printf '{"type":"tool_use","timestamp":1,"sessionID":"s","part":{"type":"tool","tool":"read","state":{"status":"error","input":{"path":".agents/skills/differential-review/SKILL.md"}}}}\\n'
+  for s in insecure-defaults sharp-edges karpathy-guidelines; do
+    printf '{"type":"tool_use","timestamp":1,"sessionID":"s","part":{"type":"tool","tool":"read","state":{"status":"completed","input":{"path":".agents/skills/%s/SKILL.md"}}}}\\n' "$s"
+  done
+  echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0
+fi
+if [ "$FAKE_MODO" = revisor-tool-result-erro ]; then
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read","input":{"file_path":".agents/skills/differential-review/SKILL.md"}},{"type":"tool_use","id":"t2","name":"read","input":{"file_path":".agents/skills/insecure-defaults/SKILL.md"}},{"type":"tool_use","id":"t3","name":"read","input":{"file_path":".agents/skills/sharp-edges/SKILL.md"}},{"type":"tool_use","id":"t4","name":"read","input":{"file_path":".agents/skills/karpathy-guidelines/SKILL.md"}}]}}\\n'
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true}]}}\\n'
+  echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0
+fi
 if [ "$FAKE_MODO" = revisor-sem-skills ]; then echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0; fi
 if [ "$FAKE_MODO" = revisor-sem-contagem ]; then echo '{"type":"text","part":{"text":"revisão sem contagem"}}'; exit 0; fi
 if [ "$FAKE_MODO" = ocupado ]; then echo 'resource busy' >&2; exit 1; fi
@@ -511,6 +523,22 @@ test('--revisor: bloqueantes fora da última linha do relatório não registra m
   const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-contagem-meio' });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /motivo: relatório sem linha bloqueantes/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: chamada de ferramenta com state.status error não conta como skill carregada', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-erro-ferramenta' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: skills do lock não carregadas pelo revisor/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: tool_result com is_error não conta como skill carregada', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-tool-result-erro' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: skills do lock não carregadas pelo revisor/);
   assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
 });
 

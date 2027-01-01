@@ -658,7 +658,7 @@ test('instala com aspas simples e duplas na raiz: TOML, hooks JSON e plugin cont
     }
     assert.ok(toml.includes('"context7"'));
     const hooks = JSON.parse(fs.readFileSync(path.join(home, '.codex/hooks.json'), 'utf8'));
-    assert.equal(hooks.hooks.PreToolUse[0].hooks[0].command, `node ${path.join(raizFalsa, '.claude/hooks/codex-pretooluse.js')}`);
+    assert.match(hooks.hooks.PreToolUse[0].hooks[0].command, /^node '.*\/\.claude\/hooks\/codex-pretooluse\.js'$/);
     const plugin = path.join(home, '.config/phati-opencode-deepseek/plugin-gates.js');
     const check = spawnSync(process.execPath, ['--check', plugin], { encoding: 'utf8' });
     assert.equal(check.status, 0, check.stderr);
@@ -709,4 +709,102 @@ test('modelos de hooks configuram comandos fixos sem resolver checkout ativo', (
     }
   }
   assert.ok(pathToFileURL(SCRIPT).href.startsWith('file:'));
+});
+
+test('mesclarPermissoes não deixa regra posterior existente anular o deny do modelo', () => {
+  const { mesclarPermissoes } = require(SCRIPT);
+  const resultado = mesclarPermissoes(
+    [
+      { action: 'execute', resource: '*', effect: 'allow' },
+      { action: '*', resource: '*', effect: 'allow' },
+    ],
+    null,
+    [
+      { action: '*', resource: '*', effect: 'allow' },
+      { action: 'execute', resource: '*', effect: 'deny' },
+    ],
+  );
+  const decide = (action) => {
+    let efeito = null;
+    for (const regra of resultado) {
+      if (regra.action !== action && regra.action !== '*') continue;
+      if (regra.resource === '*') efeito = regra.effect;
+    }
+    return efeito;
+  };
+  assert.equal(decide('execute'), 'deny');
+});
+
+test('config.toml aceita colchetes dentro de nome de tabela entre aspas', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const existente = [
+    '[projects."/tmp/[projeto]"]',
+    'trust_level = "trusted"',
+    '',
+    '[mcp_servers.context7]',
+    'command = "antigo"',
+    '',
+  ].join('\n');
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\nargs = ["novo"]\n';
+  const saida = mesclarConfigToml(existente, modelo);
+  assert.match(saida, /^\[projects\."\/tmp\/\[projeto\]"\]\ntrust_level = "trusted"$/m);
+  assert.match(saida, /^command = "node"$/m);
+  assert.match(saida, /^args = \["novo"\]$/m);
+});
+
+test('config.toml compara cabeçalhos TOML pelo nome interpretado', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\nargs = ["novo"]\n';
+  for (const cabecalho of ['[mcp_servers."context7"]', '[mcp_servers . context7]']) {
+    const existente = `${cabecalho}\ncommand = "antigo"\nenabled = false\n`;
+    const saida = mesclarConfigToml(existente, modelo);
+    assert.equal((saida.match(/^\[[^\n]*context7[^\n]*\]/gm) || []).length, 1, cabecalho);
+    assert.match(saida, /^enabled = false$/m, cabecalho);
+    assert.match(saida, /^command = "node"$/m, cabecalho);
+    assert.match(saida, /^args = \["novo"\]$/m, cabecalho);
+    assert.doesNotMatch(saida, /antigo/, cabecalho);
+  }
+});
+
+test('comandos de hooks instalados executam o sentinela com raiz simples, espaço e aspas', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-harness-comandos-'));
+  try {
+    for (const nome of ['phati-simples', 'phati com espaco', 'phati"local\'aspas']) {
+      const raizFalsa = path.join(base, nome);
+      fs.mkdirSync(path.join(raizFalsa, 'scripts'), { recursive: true });
+      fs.cpSync(path.join(RAIZ, 'harness'), path.join(raizFalsa, 'harness'), { recursive: true });
+      fs.copyFileSync(SCRIPT, path.join(raizFalsa, 'scripts/instalar-harness.js'));
+      fs.copyFileSync(path.join(RAIZ, 'scripts/codex-hooks.json'), path.join(raizFalsa, 'scripts/codex-hooks.json'));
+      const home = homeTemp();
+      try {
+        const r = spawnSync(process.execPath, [path.join(raizFalsa, 'scripts/instalar-harness.js')], {
+          encoding: 'utf8', env: { ...process.env, HOME: home },
+        });
+        assert.equal(r.status, 0, nome + ': ' + r.stderr);
+        const hooks = JSON.parse(fs.readFileSync(path.join(home, '.codex/hooks.json'), 'utf8'));
+        const comandos = Object.values(hooks.hooks).flatMap((grupos) => grupos.flatMap((grupo) => grupo.hooks.map((hook) => hook.command)));
+        const hooksDir = path.join(raizFalsa, '.claude', 'hooks');
+        fs.mkdirSync(hooksDir, { recursive: true });
+        const nomesScripts = ['codex-userpromptsubmit.js', 'codex-pretooluse.js', 'codex-posttooluse.js', 'codex-stop.js'];
+        for (const script of nomesScripts) {
+          fs.writeFileSync(path.join(hooksDir, script),
+            `require('node:fs').appendFileSync(process.env.PHATI_SENTINELA, process.argv[1] + '\\n');\n`);
+        }
+        const marcador = path.join(base, `marcador-${nome.replaceAll(/[^A-Za-z0-9]/g, '-')}`);
+        for (const comando of comandos) {
+          const exec = spawnSync('/bin/sh', ['-c', comando], {
+            encoding: 'utf8', env: { ...process.env, PHATI_SENTINELA: marcador },
+          });
+          assert.equal(exec.status, 0, `${nome}: ${comando}\n${exec.stderr}`);
+        }
+        const recebidos = fs.readFileSync(marcador, 'utf8').trim().split('\n').sort();
+        const esperados = nomesScripts.map((script) => path.join(hooksDir, script)).sort();
+        assert.deepEqual(recebidos, esperados, nome);
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
