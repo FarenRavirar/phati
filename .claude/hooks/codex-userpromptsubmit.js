@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { adaptarEvento } = require('./adaptador-executor.js');
 const { sessaoValida } = require('./executor-padrao-gate.js');
+const { dentroDoProjeto } = require('./escopo-projeto.js');
 
 const RAIZ = fs.realpathSync(path.resolve(__dirname, '..', '..'));
 const CAMPOS = new Set([
@@ -14,13 +15,9 @@ const CAMPOS = new Set([
 ]);
 const MODOS = new Set(['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions']);
 
+// Mesmo checkout ou worktree do projeto (mesmo git common dir); outro repositório continua fora.
 function dentroDaRaiz(cwd) {
-  try {
-    const real = fs.realpathSync(cwd);
-    return real === RAIZ || real.startsWith(`${RAIZ}${path.sep}`);
-  } catch {
-    return false;
-  }
+  return dentroDoProjeto(cwd, RAIZ);
 }
 
 function validar(payload) {

@@ -39,14 +39,14 @@ module.exports = {
   },
 };
 `);
-  const fonte = fs.readFileSync(PLUGIN, 'utf8').split('__PHATI_RAIZ__').join(raiz);
+  const fonte = fs.readFileSync(PLUGIN, 'utf8').split('__PHATI_RAIZ__').join(JSON.stringify(raiz));
   const arquivo = path.join(raiz, 'plugin-gates.mjs');
   fs.writeFileSync(arquivo, fonte);
   return import(`${pathToFileURL(arquivo).href}?t=${Date.now()}-${Math.random()}`);
 }
 
 async function carregarReal(dir) {
-  const fonte = fs.readFileSync(PLUGIN, 'utf8').split('__PHATI_RAIZ__').join(RAIZ);
+  const fonte = fs.readFileSync(PLUGIN, 'utf8').split('__PHATI_RAIZ__').join(JSON.stringify(RAIZ));
   const arquivo = path.join(dir, 'plugin-real.mjs');
   fs.writeFileSync(arquivo, fonte);
   return import(`${pathToFileURL(arquivo).href}?t=${Date.now()}-${Math.random()}`);

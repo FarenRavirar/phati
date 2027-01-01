@@ -88,3 +88,24 @@ test('codex-posttooluse processo: JSON inválido bloqueia e hook real de sugest�
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('codex-posttooluse ignora projeto alheio sem rodar hooks do phati', () => {
+  const home = homeTemp();
+  const alheio = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-posttooluse-alheio-'));
+  try {
+    const payload = {
+      hook_event_name: 'PostToolUse', session_id: 'sess-outro', tool_name: 'Bash',
+      tool_input: { command: 'echo oi' },
+      tool_response: { stdout: 'sugestão: instalar plugin de teste', stderr: '' },
+      cwd: alheio,
+    };
+    const r = rodar(payload, home);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.equal(post.executar(payload).decisao, 'allow');
+    assert.equal(fs.existsSync(path.join(home, '.claude', 'state')), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(alheio, { recursive: true, force: true });
+  }
+});

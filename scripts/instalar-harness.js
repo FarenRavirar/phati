@@ -25,11 +25,41 @@ function ehObjeto(valor) {
   return valor !== null && typeof valor === 'object' && !Array.isArray(valor);
 }
 
+// Substitui os marcadores já nos valores interpretados do JSON; JSON.stringify cuida do escape.
+function substituirValor(valor, home, raiz) {
+  if (typeof valor === 'string') return substituir(valor, home, raiz);
+  if (Array.isArray(valor)) return valor.map((item) => substituirValor(item, home, raiz));
+  if (ehObjeto(valor)) {
+    const saida = {};
+    for (const [chave, item] of Object.entries(valor)) saida[chave] = substituirValor(item, home, raiz);
+    return saida;
+  }
+  return valor;
+}
+
+// Conteúdo de string básica TOML (as aspas ficam no modelo); JSON.stringify escapa aspas e barras.
+function escaparToml(texto) {
+  return JSON.stringify(String(texto)).slice(1, -1);
+}
+
+function substituirToml(texto, home, raiz) {
+  return String(texto)
+    .split(MARCADOR_RAIZ).join(escaparToml(raiz))
+    .split(MARCADOR_HOME).join(escaparToml(home));
+}
+
+// Substitui o marcador em posição de expressão JavaScript por um literal serializado.
+function substituirLiteralJs(texto, home, raiz) {
+  return String(texto)
+    .split(MARCADOR_RAIZ).join(JSON.stringify(raiz))
+    .split(MARCADOR_HOME).join(JSON.stringify(home));
+}
+
 function lerJson(texto, arquivo) {
   try {
     return JSON.parse(texto);
-  } catch (erro) {
-    throw new Error(`JSON inválido em ${arquivo}: ${erro.message}`);
+  } catch (error_) {
+    throw new Error(`JSON inválido em ${arquivo}: ${error_.message}`);
   }
 }
 
@@ -52,28 +82,20 @@ function efeitoMaisRestrito(a, b) {
 
 // Junta permissions (array), a forma legada `permission` ({ "*": "allow" } ou `{ bash: { "git commit*": "deny" } }`)
 // e o modelo sem trocar efeito mais restrito por mais frouxo. No OpenCode vale a última regra que casa:
-// a ordem existente é preservada e só entra o que falta; regra nova allow do modelo fica antes das existentes
-// e deny/ask novo fica depois, para nenhuma regra restritiva virar mais frouxa. Efeito mais restrito vence
-// no mesmo action/resource. Regra legada aninhada é convertida em regra action/resource; valor que não dá
-// para converter vira deny (falha fechado) em vez de ser descartado.
+// duplicatas da mesma action/resource viram uma entrada na posição da última ocorrência, com o efeito mais
+// restrito entre elas (nunca na primeira posição, para não passar por cima de regra intermediária); só entra
+// o que falta, com regra nova allow do modelo antes das existentes e deny/ask novo depois. Quando o modelo traz
+// o mesmo action/resource, o efeito mais restrito é aplicado na entrada existente, sem mudar a ordem.
+// Regra legada aninhada é convertida em regra action/resource; valor que não dá para converter vira deny
+// (falha fechado) em vez de ser descartado.
 function mesclarPermissoes(listaExistente, legado, listaModelo) {
   const chave = (e) => `${e.action}\u0000${e.resource}`;
-  const existentes = [];
-  const indiceExistente = new Map();
+  const brutos = [];
   const adicionarExistente = (entrada) => {
     if (!ehObjeto(entrada)) return;
     const { action, resource, effect } = entrada;
     if (typeof action !== 'string' || typeof resource !== 'string' || typeof effect !== 'string') return;
-    const k = chave(entrada);
-    const indice = indiceExistente.get(k);
-    if (indice === undefined) {
-      indiceExistente.set(k, existentes.length);
-      existentes.push({ action, resource, effect });
-      return;
-    }
-    const atual = existentes[indice];
-    const escolhido = efeitoMaisRestrito(atual, entrada);
-    existentes[indice] = { action: atual.action, resource: atual.resource, effect: escolhido.effect };
+    brutos.push({ action, resource, effect });
   };
   const adicionarLegado = (action, valor) => {
     const acao = ALIASES_LEGADO[action] || action;
@@ -106,13 +128,30 @@ function mesclarPermissoes(listaExistente, legado, listaModelo) {
       adicionarLegado(action, valor);
     }
   }
+  const ultimaPorChave = new Map();
+  const efeitoPorChave = new Map();
+  for (let i = 0; i < brutos.length; i += 1) {
+    const k = chave(brutos[i]);
+    ultimaPorChave.set(k, i);
+    const atual = efeitoPorChave.get(k);
+    efeitoPorChave.set(k, atual ? efeitoMaisRestrito(atual, brutos[i]) : brutos[i]);
+  }
+  const existentes = [];
+  const indicesExistentes = new Map();
+  for (let i = 0; i < brutos.length; i += 1) {
+    const k = chave(brutos[i]);
+    if (ultimaPorChave.get(k) !== i) continue;
+    const entrada = brutos[i];
+    indicesExistentes.set(k, existentes.length);
+    existentes.push({ action: entrada.action, resource: entrada.resource, effect: efeitoPorChave.get(k).effect });
+  }
   const novos = new Map();
   const adicionarModelo = (entrada) => {
     if (!ehObjeto(entrada)) return;
     const { action, resource, effect } = entrada;
     if (typeof action !== 'string' || typeof resource !== 'string' || typeof effect !== 'string') return;
     const k = chave(entrada);
-    const indice = indiceExistente.get(k);
+    const indice = indicesExistentes.get(k);
     if (indice !== undefined) {
       const atual = existentes[indice];
       const escolhido = efeitoMaisRestrito(atual, entrada);
@@ -157,46 +196,275 @@ function mesclarJson(existente, modelo) {
   return saida;
 }
 
-function separarBlocosToml(texto) {
-  const normalizado = texto.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+function tirarQuebrasFinais(texto) {
+  let fim = texto.length;
+  while (fim > 0 && texto[fim - 1] === '\n') fim -= 1;
+  return texto.slice(0, fim);
+}
+
+const RE_CABECALHO_TABELA = /^\s*\[([^[\]]+)\]\s*(?:#.*)?$/;
+const RE_CABECALHO_TABELA_ARRAY = /^\s*\[\[([^[\]]+)\]\]\s*(?:#.*)?$/;
+const RE_CHAVE_TOML = /^(\s*)((?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*)\s*=/;
+
+function normalizarChaveToml(bruta) {
+  const partes = [];
+  const re = /\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*(?:\.|$)/g;
+  let m;
+  while ((m = re.exec(bruta)) !== null) {
+    let segmento = m[1];
+    if (segmento.startsWith('"')) {
+      try { segmento = JSON.parse(segmento); } catch { /* mantém a forma literal */ }
+    } else if (segmento.startsWith("'")) {
+      segmento = segmento.slice(1, -1);
+    }
+    partes.push(segmento);
+    if (m[0] === '') re.lastIndex += 1;
+  }
+  return partes.join('.');
+}
+
+// Consome o valor completo de uma chave (escalar, array, tabela inline ou string multilinha),
+// atravessando linhas até fechar; qualquer valor incompleto ou sobra inválida falha fechado.
+function consumirValorToml(linhas, inicioLinha, colInicial, arquivo) {
+  let li = inicioLinha;
+  let col = colInicial;
+  let estado = null;
+  const pilha = [];
+  let viuValor = false;
+  let valorCompleto = false;
+  const erro = (mensagem) => {
+    throw new Error(`TOML inválido em ${arquivo}: ${mensagem}`);
+  };
+  while (li < linhas.length) {
+    const linha = linhas[li];
+    while (col < linha.length) {
+      const c = linha[col];
+      if (estado === 'basica') {
+        if (c === '\\') { col += 2; continue; }
+        if (c === '"') {
+          estado = null;
+          col += 1;
+          if (pilha.length === 0) valorCompleto = true;
+          continue;
+        }
+        col += 1;
+        continue;
+      }
+      if (estado === 'literal') {
+        if (c === "'") {
+          estado = null;
+          col += 1;
+          if (pilha.length === 0) valorCompleto = true;
+          continue;
+        }
+        col += 1;
+        continue;
+      }
+      if (estado === 'multibasica') {
+        if (c === '\\') { col += 2; continue; }
+        if (linha.startsWith('"""', col)) {
+          let fim = col + 3;
+          while (linha[fim] === '"') fim += 1;
+          estado = null;
+          col = fim;
+          if (pilha.length === 0) valorCompleto = true;
+          continue;
+        }
+        col += 1;
+        continue;
+      }
+      if (estado === 'multiliteral') {
+        if (linha.startsWith("'''", col)) {
+          let fim = col + 3;
+          while (linha[fim] === "'") fim += 1;
+          estado = null;
+          col = fim;
+          if (pilha.length === 0) valorCompleto = true;
+          continue;
+        }
+        col += 1;
+        continue;
+      }
+      if (c === '#') {
+        if (!viuValor && pilha.length === 0) erro(`valor ausente em ${linha.trim()}`);
+        break;
+      }
+      if (/\s/.test(c)) {
+        col += 1;
+        continue;
+      }
+      if (valorCompleto) erro(`conteúdo após o valor: ${linha.trim()}`);
+      if (c === '"') {
+        if (linha.startsWith('"""', col)) {
+          estado = 'multibasica';
+          col += 3;
+        } else {
+          estado = 'basica';
+          col += 1;
+        }
+        viuValor = true;
+        continue;
+      }
+      if (c === "'") {
+        if (linha.startsWith("'''", col)) {
+          estado = 'multiliteral';
+          col += 3;
+        } else {
+          estado = 'literal';
+          col += 1;
+        }
+        viuValor = true;
+        continue;
+      }
+      if (c === '[' || c === '{') {
+        pilha.push(c);
+        viuValor = true;
+        col += 1;
+        continue;
+      }
+      if (c === ']' || c === '}') {
+        const esperado = c === ']' ? '[' : '{';
+        if (pilha.at(-1) !== esperado) erro(`fechamento sem abertura: ${linha.trim()}`);
+        pilha.pop();
+        viuValor = true;
+        col += 1;
+        if (pilha.length === 0) valorCompleto = true;
+        continue;
+      }
+      viuValor = true;
+      col += 1;
+    }
+    if (estado === 'basica' || estado === 'literal') {
+      erro(`string sem fechamento: ${linha.trim()}`);
+    }
+    if (estado === 'multibasica' || estado === 'multiliteral' || pilha.length > 0) {
+      if (li + 1 >= linhas.length) {
+        const motivo = estado ? 'string multilinha sem fechamento' : 'valor sem fechamento';
+        erro(`${motivo}: ${linhas[inicioLinha].trim()}`);
+      }
+      li += 1;
+      col = 0;
+      continue;
+    }
+    if (!viuValor) erro(`valor ausente: ${linha.trim()}`);
+    return li - inicioLinha + 1;
+  }
+  erro(`valor incompleto: ${linhas[inicioLinha].trim()}`);
+}
+
+// Cada chave entra como unidade com todas as suas linhas de valor; linha solta fora de chave falha fechado.
+function analisarBlocosToml(texto, arquivo = 'config.toml') {
+  const normalizado = tirarQuebrasFinais(String(texto).replaceAll('\r\n', '\n'));
   const linhas = normalizado === '' ? [] : normalizado.split('\n');
   const blocos = [];
-  let atual = { cabecalho: null, linhas: [] };
-  for (const linha of linhas) {
-    const m = /^\s*\[([^\]]+)\]\s*$/.exec(linha);
-    if (m) {
+  let atual = { cabecalho: null, cabecalhoArray: false, linhas: [], entradas: [] };
+  const adicionarEntrada = (chave, linhasEntrada) => {
+    atual.entradas.push({ chave, linhas: linhasEntrada });
+    atual.linhas.push(...linhasEntrada);
+  };
+  let i = 0;
+  while (i < linhas.length) {
+    const linha = linhas[i];
+    const cabecalhoArray = RE_CABECALHO_TABELA_ARRAY.exec(linha);
+    const cabecalhoTabela = cabecalhoArray ? null : RE_CABECALHO_TABELA.exec(linha);
+    if (cabecalhoArray || cabecalhoTabela) {
       blocos.push(atual);
-      atual = { cabecalho: m[1].trim(), linhas: [linha] };
-    } else {
-      atual.linhas.push(linha);
+      atual = {
+        cabecalho: (cabecalhoArray || cabecalhoTabela)[1].trim(),
+        cabecalhoArray: Boolean(cabecalhoArray),
+        linhas: [linha],
+        entradas: [],
+      };
+      i += 1;
+      continue;
     }
+    if (/^\s*\[/.test(linha)) {
+      throw new Error(`TOML inválido em ${arquivo}: ${linha.trim()}`);
+    }
+    if (/^\s*(?:#.*)?$/.test(linha)) {
+      adicionarEntrada(null, [linha]);
+      i += 1;
+      continue;
+    }
+    const m = RE_CHAVE_TOML.exec(linha);
+    if (!m) throw new Error(`TOML inválido em ${arquivo}: ${linha.trim()}`);
+    const chave = normalizarChaveToml(m[2]);
+    const quantidade = consumirValorToml(linhas, i, m[0].length, arquivo);
+    adicionarEntrada(chave, linhas.slice(i, i + quantidade));
+    i += quantidade;
   }
   blocos.push(atual);
   return blocos;
 }
 
+function separarBlocosToml(texto, arquivo = 'config.toml') {
+  return analisarBlocosToml(texto, arquivo);
+}
+
 function linhasSemFimVazio(linhas) {
   const copia = [...linhas];
-  while (copia.length > 0 && copia[copia.length - 1] === '') copia.pop();
+  while (copia.length > 0 && copia.at(-1) === '') copia.pop();
   return copia;
 }
 
-function mesclarConfigToml(existente, modelo) {
-  const blocosModelo = separarBlocosToml(modelo).filter((b) => b.cabecalho && b.cabecalho.startsWith('mcp_servers.'));
+// Mantém as chaves locais da tabela existente (enabled, tool_timeout_sec...) e substitui só as do modelo.
+function mesclarBlocoToml(blocoExistente, blocoModelo) {
+  const chavesModelo = new Set(
+    blocoModelo.entradas.map((entrada) => entrada.chave).filter(Boolean),
+  );
+  const entradasExistentes = [...blocoExistente.entradas];
+  while (
+    entradasExistentes.length > 0
+    && entradasExistentes.at(-1).chave === null
+    && entradasExistentes.at(-1).linhas.every((linha) => linha === '')
+  ) {
+    entradasExistentes.pop();
+  }
+  const corpo = [];
+  for (const entrada of entradasExistentes) {
+    if (entrada.chave === null || !chavesModelo.has(entrada.chave)) corpo.push(...entrada.linhas);
+  }
+  for (const entrada of blocoModelo.entradas) {
+    if (entrada.chave !== null && chavesModelo.has(entrada.chave)) corpo.push(...entrada.linhas);
+  }
+  return [blocoExistente.linhas[0], ...corpo];
+}
+
+function validarToml(texto, arquivo = 'config.toml') {
+  const blocos = analisarBlocosToml(texto, arquivo);
+  const tabelas = new Set();
+  for (const bloco of blocos) {
+    if (bloco.cabecalho !== null && !bloco.cabecalhoArray) {
+      if (tabelas.has(bloco.cabecalho)) throw new Error(`TOML inválido em ${arquivo}: tabela duplicada ${bloco.cabecalho}`);
+      tabelas.add(bloco.cabecalho);
+    }
+    const chaves = new Set();
+    for (const entrada of bloco.entradas) {
+      if (entrada.chave === null) continue;
+      if (chaves.has(entrada.chave)) throw new Error(`TOML inválido em ${arquivo}: chave duplicada ${entrada.chave}`);
+      chaves.add(entrada.chave);
+    }
+  }
+  return texto;
+}
+
+function mesclarConfigToml(existente, modelo, arquivo = 'config.toml') {
+  const blocosModelo = separarBlocosToml(modelo, arquivo).filter((b) => b.cabecalho?.startsWith('mcp_servers.'));
   if (blocosModelo.length === 0) throw new Error('modelo de config.toml sem tabelas mcp_servers');
   const nomesModelo = new Set(blocosModelo.map((b) => b.cabecalho));
   const mapaModelo = new Map(blocosModelo.map((b) => [b.cabecalho, b]));
 
   if (existente === null) {
-    return blocosModelo
+    const soModelo = blocosModelo
       .map((b) => `${linhasSemFimVazio(b.linhas).join('\n')}\n`)
       .join('\n');
+    return validarToml(soModelo, arquivo);
   }
 
-  const blocos = separarBlocosToml(existente);
+  const blocos = separarBlocosToml(existente, arquivo);
   const saida = [];
   const garantirVazia = () => {
-    if (saida.length > 0 && saida[saida.length - 1] !== '') saida.push('');
+    if (saida.length > 0 && saida.at(-1) !== '') saida.push('');
   };
   const adicionar = (linhas) => {
     for (const linha of linhas) saida.push(linha);
@@ -206,7 +474,7 @@ function mesclarConfigToml(existente, modelo) {
     if (bloco.cabecalho && nomesModelo.has(bloco.cabecalho)) {
       if (!substituidos.has(bloco.cabecalho)) {
         garantirVazia();
-        adicionar(linhasSemFimVazio(mapaModelo.get(bloco.cabecalho).linhas));
+        adicionar(linhasSemFimVazio(mesclarBlocoToml(bloco, mapaModelo.get(bloco.cabecalho))));
         substituidos.add(bloco.cabecalho);
       }
       continue;
@@ -221,7 +489,8 @@ function mesclarConfigToml(existente, modelo) {
     garantirVazia();
     adicionar(linhasSemFimVazio(bloco.linhas));
   }
-  return `${saida.join('\n').replace(/\n+$/, '')}\n`;
+  const resultado = `${tirarQuebrasFinais(saida.join('\n'))}\n`;
+  return validarToml(resultado, arquivo);
 }
 
 function ehHookPhati(hook) {
@@ -237,45 +506,47 @@ function semHooksPhati(grupo) {
   return [{ ...grupo, hooks: restantes }];
 }
 
+function gruposDoEvento(eventos, evento) {
+  return Array.isArray(eventos?.[evento]) ? eventos[evento] : [];
+}
+
+function fundirEventoHooks(alheios, doModelo) {
+  if (doModelo) return [...alheios, ...doModelo];
+  return alheios.length > 0 ? alheios : null;
+}
+
 function mesclarHooks(existente, modelo) {
   if (existente === null) return modelo;
-  const saida = { ...existente };
   const eventos = { ...(ehObjeto(existente.hooks) ? existente.hooks : {}) };
   for (const evento of Object.keys(eventos)) {
-    const grupos = Array.isArray(eventos[evento]) ? eventos[evento] : [];
-    const alheios = grupos.flatMap(semHooksPhati);
-    const doModelo = modelo.hooks && Array.isArray(modelo.hooks[evento]) ? modelo.hooks[evento] : null;
-    if (doModelo) {
-      eventos[evento] = [...alheios, ...doModelo];
-    } else if (alheios.length > 0) {
-      eventos[evento] = alheios;
-    } else {
-      delete eventos[evento];
-    }
+    const alheios = gruposDoEvento(eventos, evento).flatMap(semHooksPhati);
+    const doModelo = Array.isArray(modelo?.hooks?.[evento]) ? modelo.hooks[evento] : null;
+    const resultado = fundirEventoHooks(alheios, doModelo);
+    if (resultado === null) delete eventos[evento];
+    else eventos[evento] = resultado;
   }
-  for (const [evento, grupos] of Object.entries(modelo.hooks || {})) {
-    if (evento in eventos) continue;
-    eventos[evento] = grupos;
+  for (const [evento, grupos] of Object.entries(modelo?.hooks || {})) {
+    if (!(evento in eventos)) eventos[evento] = grupos;
   }
-  saida.hooks = eventos;
+  const saida = { ...existente, hooks: eventos };
   if (typeof existente.description !== 'string' || !existente.description) {
     saida.description = modelo.description;
   }
   return saida;
 }
 
-function desejadoDoModelo(tipo, textoModelo, existente, destino) {
-  if (tipo === 'texto') return textoModelo;
+function desejadoDoModelo(tipo, textoModelo, existente, destino, home, raiz) {
+  if (tipo === 'texto') return substituirLiteralJs(textoModelo, home, raiz);
   if (tipo === 'json') {
-    const modelo = lerJson(textoModelo, destino);
+    const modelo = substituirValor(lerJson(textoModelo, destino), home, raiz);
     if (existente === null) return `${JSON.stringify(modelo, null, 2)}\n`;
     const atual = lerJson(existente, destino);
     if (!ehObjeto(atual) || !ehObjeto(modelo)) throw new Error(`config JSON deve ser objeto: ${destino}`);
     return `${JSON.stringify(mesclarJson(atual, modelo), null, 2)}\n`;
   }
-  if (tipo === 'toml-mcp') return mesclarConfigToml(existente, textoModelo);
+  if (tipo === 'toml-mcp') return mesclarConfigToml(existente, substituirToml(textoModelo, home, raiz), destino);
   if (tipo === 'hooks') {
-    const modelo = lerJson(textoModelo, destino);
+    const modelo = substituirValor(lerJson(textoModelo, destino), home, raiz);
     if (existente === null) return `${JSON.stringify(modelo, null, 2)}\n`;
     const atual = lerJson(existente, destino);
     if (!ehObjeto(atual)) throw new Error(`hooks.json deve ser objeto: ${destino}`);
@@ -287,9 +558,31 @@ function desejadoDoModelo(tipo, textoModelo, existente, destino) {
 function lstatOuNulo(arquivo) {
   try {
     return fs.lstatSync(arquivo);
-  } catch (erro) {
-    if (erro.code === 'ENOENT') return null;
-    throw erro;
+  } catch (error_) {
+    if (error_.code === 'ENOENT') return null;
+    throw error_;
+  }
+}
+
+function ancestralExistente(caminho) {
+  let atual = caminho;
+  while (!fs.existsSync(atual)) {
+    const pai = path.dirname(atual);
+    if (pai === atual) break;
+    atual = pai;
+  }
+  return atual;
+}
+
+// Resolve HOME e o ancestral existente do destino: symlink intermediário para fora do HOME é recusado;
+// link que continua dentro da raiz permitida é preservado.
+function validarContencaoFisica(destino, home) {
+  if (!fs.existsSync(home)) return;
+  const homeReal = fs.realpathSync(home);
+  const ancestral = ancestralExistente(path.dirname(destino));
+  const real = fs.realpathSync(ancestral);
+  if (real !== homeReal && !real.startsWith(`${homeReal}${path.sep}`)) {
+    throw new Error(`destino fisicamente fora do HOME: ${destino}`);
   }
 }
 
@@ -332,9 +625,9 @@ function escreverAtomico(destino, conteudo, modo) {
     fs.chmodSync(temporario, modo);
     fs.renameSync(temporario, destino);
     fs.chmodSync(destino, modo);
-  } catch (erro) {
+  } catch (error_) {
     try { fs.rmSync(temporario, { force: true }); } catch { /* nada a limpar */ }
-    throw erro;
+    throw error_;
   }
 }
 
@@ -375,6 +668,69 @@ function carregarManifesto() {
   return dados.modelos;
 }
 
+function validarItem(item) {
+  if (!ehObjeto(item) || typeof item.origem !== 'string' || typeof item.destino !== 'string' || typeof item.tipo !== 'string') {
+    throw new Error('entrada inválida no manifesto');
+  }
+}
+
+function resolverCaminhos(item, raiz, home) {
+  const origem = path.resolve(raiz, item.origem);
+  if (origem !== raiz && !origem.startsWith(`${raiz}${path.sep}`)) throw new Error(`origem fora do repositório: ${item.origem}`);
+  const destino = path.resolve(substituir(item.destino, home, raiz));
+  if (destino !== home && !destino.startsWith(`${home}${path.sep}`)) throw new Error(`destino fora do HOME: ${destino}`);
+  return { origem, destino };
+}
+
+function planejarItem(item, raiz, home) {
+  validarItem(item);
+  const { origem, destino } = resolverCaminhos(item, raiz, home);
+  const bruto = fs.readFileSync(origem, 'utf8');
+  const info = lstatOuNulo(destino);
+  validarContencaoFisica(destino, home);
+  const existente = lerExistente(info, destino);
+  const desejado = desejadoDoModelo(item.tipo, bruto, existente, destino, home, raiz);
+  const modoExistente = info ? (info.mode & 0o7777) : null;
+  const modoFinal = modoExistente === null ? 0o644 : (modoExistente & 0o644);
+  if (existente === desejado) {
+    // Conteúdo igual: só ajusta modo se o existente estiver mais frouxo que o desejado.
+    if (info !== null && (info.mode & 0o7777) !== modoFinal) return { tipoAcao: 'modo', destino, modoFinal };
+    return { tipoAcao: 'nada' };
+  }
+  return { tipoAcao: 'gravar', destino, existente, desejado, modoExistente, modoFinal };
+}
+
+function executarAlteracao(plano) {
+  if (plano.tipoAcao === 'nada') return null;
+  if (plano.tipoAcao === 'modo') {
+    fs.chmodSync(plano.destino, plano.modoFinal);
+    return { backups: 0, relatos: [`modo ajustado: ${plano.destino}`] };
+  }
+  garantirPasta(path.dirname(plano.destino));
+  const relatos = [];
+  let backups = 0;
+  if (plano.existente !== null) {
+    const feito = backupDe(plano.destino, plano.existente, plano.modoExistente);
+    backups = 1;
+    relatos.push(`backup: ${feito}`);
+  }
+  escreverAtomico(plano.destino, plano.desejado, plano.modoFinal);
+  relatos.push(`gravado: ${plano.destino}`);
+  return { backups, relatos };
+}
+
+function relatoConferir(plano) {
+  if (plano.tipoAcao === 'nada') return null;
+  if (plano.tipoAcao === 'modo') return [`diferente (modo): ${plano.destino}`];
+  const relatos = [`diferente: ${plano.destino}`];
+  if (plano.existente === null) {
+    for (const linha of plano.desejado.replace(/\n$/, '').split('\n')) relatos.push(`+ ${linha}`);
+  } else {
+    relatos.push(...diffLinhas(plano.existente, plano.desejado).map((linha) => linha));
+  }
+  return relatos;
+}
+
 function principal(argv = process.argv.slice(2), ambiente = process.env) {
   let conferir = false;
   for (const arg of argv) {
@@ -390,56 +746,20 @@ function principal(argv = process.argv.slice(2), ambiente = process.env) {
   let backups = 0;
 
   for (const item of modelos) {
-    if (!ehObjeto(item) || typeof item.origem !== 'string' || typeof item.destino !== 'string' || typeof item.tipo !== 'string') {
-      throw new Error('entrada inválida no manifesto');
-    }
-    const origem = path.resolve(raiz, item.origem);
-    if (origem !== raiz && !origem.startsWith(`${raiz}${path.sep}`)) throw new Error(`origem fora do repositório: ${item.origem}`);
-    const destino = path.resolve(substituir(item.destino, home, raiz));
-    if (destino !== home && !destino.startsWith(`${home}${path.sep}`)) throw new Error(`destino fora do HOME: ${destino}`);
-    const bruto = fs.readFileSync(origem, 'utf8');
-    const textoModelo = substituir(bruto, home, raiz);
-    const info = lstatOuNulo(destino);
-    const existente = lerExistente(info, destino);
-    const desejado = desejadoDoModelo(item.tipo, textoModelo, existente, destino);
-    const modoDesejado = 0o644;
-    const modoExistente = info ? (info.mode & 0o7777) : null;
-    const modoFinal = modoExistente === null ? modoDesejado : (modoExistente & modoDesejado);
-
-    if (existente === desejado && (info === null || (info.mode & 0o7777) === modoFinal)) {
-      continue;
-    }
-    if (existente === desejado && info !== null) {
-      // Conteúdo igual: só ajusta modo se o existente estiver mais frouxo que o desejado.
-      if (conferir) {
-        diferencas += 1;
-        relatos.push(`diferente (modo): ${destino}`);
-      } else {
-        fs.chmodSync(destino, modoFinal);
-        gravados += 1;
-        relatos.push(`modo ajustado: ${destino}`);
-      }
-      continue;
-    }
+    const plano = planejarItem(item, raiz, home);
     if (conferir) {
-      diferencas += 1;
-      relatos.push(`diferente: ${destino}`);
-      if (existente === null) {
-        for (const linha of desejado.replace(/\n$/, '').split('\n')) relatos.push(`+ ${linha}`);
-      } else {
-        relatos.push(...diffLinhas(existente, desejado).map((linha) => linha));
+      const diferencaRelatos = relatoConferir(plano);
+      if (diferencaRelatos) {
+        diferencas += 1;
+        relatos.push(...diferencaRelatos);
       }
       continue;
     }
-    garantirPasta(path.dirname(destino));
-    if (existente !== null) {
-      const feito = backupDe(destino, existente, modoExistente);
-      backups += 1;
-      relatos.push(`backup: ${feito}`);
-    }
-    escreverAtomico(destino, desejado, modoFinal);
+    const feito = executarAlteracao(plano);
+    if (!feito) continue;
     gravados += 1;
-    relatos.push(`gravado: ${destino}`);
+    backups += feito.backups;
+    relatos.push(...feito.relatos);
   }
 
   for (const linha of relatos) console.log(linha);
@@ -466,8 +786,8 @@ module.exports = {
 if (require.main === module) {
   try {
     process.exitCode = principal();
-  } catch (erro) {
-    console.error(`instalar-harness: ${erro.message}`);
+  } catch (error_) {
+    console.error(`instalar-harness: ${error_.message}`);
     process.exitCode = 1;
   }
 }

@@ -70,7 +70,8 @@ test('instala todos os modelos em HOME temporário com marcadores substituídos'
       assert.equal(fs.readFileSync(path.join(home, rel), 'utf8').includes('__PHATI_'), false, rel);
     }
     const plugin = fs.readFileSync(path.join(home, '.config/phati-opencode-deepseek/plugin-gates.js'), 'utf8');
-    assert.match(plugin, new RegExp(`${RAIZ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.claude/hooks/adaptador-executor\\.js`));
+    assert.ok(plugin.includes(JSON.stringify(RAIZ)));
+    assert.ok(plugin.includes('/.claude/hooks/adaptador-executor.js'));
     const toml = fs.readFileSync(path.join(home, '.codex/config.toml'), 'utf8');
     assert.match(toml, /\[mcp_servers\.context7\]/);
     assert.match(toml, /\[mcp_servers\.phati-executor\]/);
@@ -286,7 +287,7 @@ test('não troca permissão mais restrita por mais frouxa (modo e permissions)',
     assert.equal(porChave.get('*|*'), 'allow');
     const pluginNovo = fs.readFileSync(plugin, 'utf8');
     assert.match(pluginNovo, /adaptador-executor\.js/);
-    assert.ok(pluginNovo.includes(path.join(RAIZ, '.claude/hooks/adaptador-executor.js')));
+    assert.ok(pluginNovo.includes(JSON.stringify(RAIZ)));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -401,7 +402,8 @@ test('plugin instalado nunca carrega código do diretório alvo', () => {
     assert.equal(fs.existsSync(sentinela2), false);
     const fonte = fs.readFileSync(plugin, 'utf8');
     assert.equal(fonte.includes(alvo), false);
-    assert.ok(fonte.includes(path.join(RAIZ, '.claude/hooks/adaptador-executor.js')));
+    assert.ok(fonte.includes(JSON.stringify(RAIZ)));
+    assert.ok(fonte.includes('/.claude/hooks/adaptador-executor.js'));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(alvo, { recursive: true, force: true });
@@ -495,6 +497,203 @@ test('recusa origem e destino fora da raiz declarados no manifesto', () => {
     }
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('duplicatas existentes preservam a última posição e o deny em shell git status', () => {
+  const { mesclarPermissoes } = require(SCRIPT);
+  const resultado = mesclarPermissoes(
+    [
+      { action: 'shell', resource: '*', effect: 'allow' },
+      { action: 'shell', resource: 'git*', effect: 'allow' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+    ],
+    null,
+    [
+      { action: '*', resource: '*', effect: 'allow' },
+      { action: 'execute', resource: '*', effect: 'deny' },
+    ],
+  );
+  const decide = (comando) => {
+    let efeito = null;
+    for (const regra of resultado) {
+      if (regra.action !== 'shell' && regra.action !== '*') continue;
+      const casa = regra.resource === '*' || (regra.resource.endsWith('*') && comando.startsWith(regra.resource.slice(0, -1)));
+      if (casa) efeito = regra.effect;
+    }
+    return efeito;
+  };
+  assert.equal(decide('git status'), 'deny');
+  const indiceGit = resultado.findIndex((r) => r.action === 'shell' && r.resource === 'git*');
+  const indiceDeny = resultado.findIndex((r) => r.action === 'shell' && r.resource === '*' && r.effect === 'deny');
+  assert.ok(indiceGit < indiceDeny);
+});
+
+test('config.toml aceita cabeçalho com comentário e preserva opções locais da tabela MCP', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const existente = [
+    '[mcp_servers.context7] # servidor',
+    'command = "antigo"',
+    'enabled = false',
+    'tool_timeout_sec = 30',
+    'args = ["velho"]',
+    '',
+    '[outro]',
+    'x = 1',
+    '',
+  ].join('\n');
+  const modelo = [
+    '[mcp_servers.context7]',
+    'command = "node"',
+    'args = ["novo"]',
+    '',
+  ].join('\n');
+  const saida = mesclarConfigToml(existente, modelo);
+  assert.equal((saida.match(/^\[mcp_servers\.context7\]/gm) || []).length, 1);
+  assert.match(saida, /^enabled = false$/m);
+  assert.match(saida, /^tool_timeout_sec = 30$/m);
+  assert.match(saida, /^command = "node"$/m);
+  assert.match(saida, /^args = \["novo"\]$/m);
+  assert.doesNotMatch(saida, /velho|antigo/);
+  assert.equal(mesclarConfigToml(saida, modelo), saida);
+});
+
+test('config.toml trata valor multilinha como unidade ao substituir e preservar', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const existente = [
+    '[mcp_servers.context7]',
+    'command = "antigo"',
+    'args = [',
+    '  "/tmp/velho.js",',
+    '  "context7",',
+    ']',
+    'notas = """',
+    '[nao-e-tabela]',
+    'texto local',
+    '"""',
+    'env = {',
+    '  CHAVE = "valor",',
+    '}',
+    '',
+    '[outro]',
+    'x = 1',
+    '',
+  ].join('\n');
+  const modelo = [
+    '[mcp_servers.context7]',
+    'command = "node"',
+    'args = ["novo.js", "context7"]',
+    '',
+  ].join('\n');
+  const saida = mesclarConfigToml(existente, modelo);
+  assert.equal((saida.match(/^args = /gm) || []).length, 1);
+  assert.match(saida, /^args = \["novo\.js", "context7"\]$/m);
+  assert.doesNotMatch(saida, /velho\.js|^\]$/m);
+  assert.match(saida, /^notas = """\n\[nao-e-tabela\]\ntexto local\n"""$/m);
+  assert.match(saida, /^env = \{\n  CHAVE = "valor",\n\}$/m);
+  assert.match(saida, /^command = "node"$/m);
+  assert.doesNotMatch(saida, /antigo/);
+  assert.match(saida, /\[outro\]\nx = 1/);
+  assert.equal(mesclarConfigToml(saida, modelo), saida);
+
+  const modeloMultilinha = [
+    '[mcp_servers.context7]',
+    'command = "node"',
+    'args = [',
+    '  "novo.js",',
+    '  "context7",',
+    ']',
+    '',
+  ].join('\n');
+  const saida2 = mesclarConfigToml(existente, modeloMultilinha);
+  assert.match(saida2, /^args = \[\n  "novo\.js",\n  "context7",\n\]$/m);
+  assert.doesNotMatch(saida2, /^args = \["novo/m);
+  assert.equal(mesclarConfigToml(saida2, modeloMultilinha), saida2);
+});
+
+test('recusa TOML resultante inválido antes de substituir a configuração existente', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  assert.throws(
+    () => mesclarConfigToml('[mcp_servers.context7]\ncommand = "x"\n[quebrado\n', '[mcp_servers.context7]\ncommand = "node"\nargs = []\n'),
+    /TOML inválido/,
+  );
+  assert.throws(
+    () => mesclarConfigToml('[mcp_servers.context7]\nargs = [\n  "x",\n', '[mcp_servers.context7]\ncommand = "node"\nargs = []\n'),
+    /TOML inválido/,
+  );
+  assert.throws(
+    () => mesclarConfigToml('[mcp_servers.context7]\ncommand = "x"\n', '[mcp_servers.context7]\ncommand = "node"\nargs = [\n'),
+    /TOML inválido/,
+  );
+  const home = homeTemp();
+  try {
+    const destino = path.join(home, '.codex/config.toml');
+    fs.mkdirSync(path.dirname(destino), { recursive: true });
+    const invalido = '[mcp_servers.context7]\nargs = [\n  "x",\n';
+    fs.writeFileSync(destino, invalido);
+    const r = rodar([], home);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /TOML inválido/);
+    assert.equal(fs.readFileSync(destino, 'utf8'), invalido);
+    assert.equal(listarArquivos(home).some((arquivo) => arquivo.includes('.bak-harness-')), false);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('instala com aspas simples e duplas na raiz: TOML, hooks JSON e plugin continuam válidos', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-harness-aspas-'));
+  const home = homeTemp();
+  try {
+    const raizFalsa = path.join(base, 'phati"local\'aspas');
+    fs.mkdirSync(path.join(raizFalsa, 'scripts'), { recursive: true });
+    fs.cpSync(path.join(RAIZ, 'harness'), path.join(raizFalsa, 'harness'), { recursive: true });
+    fs.copyFileSync(SCRIPT, path.join(raizFalsa, 'scripts/instalar-harness.js'));
+    fs.copyFileSync(path.join(RAIZ, 'scripts/codex-hooks.json'), path.join(raizFalsa, 'scripts/codex-hooks.json'));
+    const r = spawnSync(process.execPath, [path.join(raizFalsa, 'scripts/instalar-harness.js')], {
+      encoding: 'utf8', env: { ...process.env, HOME: home },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const toml = fs.readFileSync(path.join(home, '.codex/config.toml'), 'utf8');
+    for (const rel of ['.claude/mcp/servidor-mcp.js', 'scripts/phati-executor-mcp.js']) {
+      assert.ok(toml.includes(JSON.stringify(path.join(raizFalsa, rel))), toml);
+    }
+    assert.ok(toml.includes('"context7"'));
+    const hooks = JSON.parse(fs.readFileSync(path.join(home, '.codex/hooks.json'), 'utf8'));
+    assert.equal(hooks.hooks.PreToolUse[0].hooks[0].command, `node ${path.join(raizFalsa, '.claude/hooks/codex-pretooluse.js')}`);
+    const plugin = path.join(home, '.config/phati-opencode-deepseek/plugin-gates.js');
+    const check = spawnSync(process.execPath, ['--check', plugin], { encoding: 'utf8' });
+    assert.equal(check.status, 0, check.stderr);
+    assert.ok(fs.readFileSync(plugin, 'utf8').includes(JSON.stringify(raizFalsa)));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('recusa symlink intermediário para fora do HOME e preserva link dentro do HOME', () => {
+  const home = homeTemp();
+  const fora = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-harness-fora-'));
+  try {
+    fs.symlinkSync(fora, path.join(home, '.config'));
+    const r = rodar([], home);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /fisicamente fora do HOME/);
+    assert.deepEqual(fs.readdirSync(fora), []);
+    assert.equal(fs.lstatSync(path.join(home, '.config')).isSymbolicLink(), true);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(fora, { recursive: true, force: true });
+  }
+  const homeDentro = homeTemp();
+  try {
+    const dentro = path.join(homeDentro, 'config-real');
+    fs.mkdirSync(dentro);
+    fs.symlinkSync(dentro, path.join(homeDentro, '.config'));
+    const r = rodar([], homeDentro);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.lstatSync(path.join(homeDentro, '.config')).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(dentro, 'phati-opencode-deepseek/plugin-gates.js')), true);
+  } finally {
+    fs.rmSync(homeDentro, { recursive: true, force: true });
   }
 });
 

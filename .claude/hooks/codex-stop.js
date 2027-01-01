@@ -5,9 +5,14 @@
 // (docs oficiais learn.chatgpt.com/docs/hooks: Stop recebe last_assistant_message,
 // stop_hook_active, transcript_path e aceita decision:block com reason).
 // Roda os hooks Stop de .claude/settings.json, a mesma fonte do Claude Code.
+// O arquivo é instalado em ~/.codex/hooks.json: fora dos worktrees do phati, não aplica os gates.
 
+const path = require('node:path');
 const { adaptarEvento } = require('./adaptador-executor.js');
 const { lerPayload } = require('./ler-payload.js');
+const { dentroDoProjeto } = require('./escopo-projeto.js');
+
+const RAIZ = path.resolve(__dirname, '..', '..');
 
 function validar(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return 'payload inválido';
@@ -32,6 +37,8 @@ function emitir(resultado) {
 function executar(payload, { settingsPath } = {}) {
   const erro = validar(payload);
   if (erro) return { decisao: 'deny', motivo: erro };
+  if (!path.isAbsolute(payload.cwd)) return { decisao: 'deny', motivo: 'payload inválido: cwd' };
+  if (!dentroDoProjeto(payload.cwd, RAIZ)) return { decisao: 'allow', motivo: null };
   const entrada = { ...payload, hook_event_name: 'Stop' };
   return adaptarEvento('Stop', entrada, { ...(settingsPath ? { settingsPath } : {}), env: process.env, cwd: entrada.cwd });
 }

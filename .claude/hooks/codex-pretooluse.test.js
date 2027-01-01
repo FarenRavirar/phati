@@ -3,6 +3,8 @@
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 
@@ -149,5 +151,23 @@ test('processo: valor hostil falha fechado', () => {
   for (const payload of casos) {
     const { json } = executar(payload);
     assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
+  }
+});
+
+test('processo: projeto alheio passa neutro, sem deny nem reescrita', () => {
+  const alheio = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pretooluse-alheio-'));
+  try {
+    const { status, json } = executar({
+      tool_name: 'Bash', tool_input: { command: 'git push --force' }, cwd: alheio,
+    });
+    assert.equal(status, 0);
+    assert.equal(json.hookSpecificOutput.hookEventName, 'PreToolUse');
+    assert.equal('permissionDecision' in json.hookSpecificOutput, false);
+    assert.equal('permissionDecisionReason' in json.hookSpecificOutput, false);
+    assert.equal(require('./codex-pretooluse.js').executar({
+      tool_name: 'Bash', tool_input: { command: 'git push --force' }, cwd: alheio,
+    }).decisao, 'allow');
+  } finally {
+    fs.rmSync(alheio, { recursive: true, force: true });
   }
 });

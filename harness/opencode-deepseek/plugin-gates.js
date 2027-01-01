@@ -7,8 +7,6 @@ const require = createRequire(import.meta.url);
 
 // Nomes da v2 (doc migrate-v1: bash->shell, write/patch->edit) para os nomes que os gates esperam.
 const NOMES = { shell: 'Bash', read: 'Read', edit: 'Edit', write: 'Write', grep: 'Grep', glob: 'Glob', question: 'AskUserQuestion' };
-// Ferramentas sem efeito no ambiente: passam sem gate.
-const SEM_GATE = new Set();
 
 // O OpenCode chama a ferramenta de `question`, com `questions`, lista solta ou pergunta única;
 // os gates esperam o formato de `AskUserQuestion` (`{ questions: [...] }`).
@@ -43,10 +41,9 @@ function idSessao(event) {
 export default {
   id: 'phati.gates',
   async setup(ctx) {
-    const { adaptar } = require('__PHATI_RAIZ__/.claude/hooks/adaptador-executor.js');
+    const { adaptar } = require(__PHATI_RAIZ__ + '/.claude/hooks/adaptador-executor.js');
     await ctx.tool.hook('execute.before', (event) => {
       const ferramenta = event?.tool;
-      if (SEM_GATE.has(ferramenta)) return;
       const nome = NOMES[ferramenta];
       if (!nome) throw new Error(`ferramenta sem gate no executor DeepSeek: ${ferramenta}`);
       const veredito = adaptar({

@@ -5,9 +5,14 @@
 // (docs oficiais learn.chatgpt.com/docs/hooks: PostToolUse recebe tool_name,
 // tool_input e tool_response e aceita decision:block + hookSpecificOutput).
 // Roda os hooks PostToolUse de .claude/settings.json, a mesma fonte do Claude Code.
+// O arquivo é instalado em ~/.codex/hooks.json: fora dos worktrees do phati, não aplica os gates.
 
+const path = require('node:path');
 const { adaptarEvento } = require('./adaptador-executor.js');
 const { lerPayload } = require('./ler-payload.js');
+const { dentroDoProjeto } = require('./escopo-projeto.js');
+
+const RAIZ = path.resolve(__dirname, '..', '..');
 
 function normalizar(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
@@ -41,6 +46,8 @@ function executar(payload, { settingsPath } = {}) {
     return { decisao: 'deny', motivo: 'payload inválido: tool_input' };
   }
   if (typeof normalizado.cwd !== 'string' || !normalizado.cwd) return { decisao: 'deny', motivo: 'payload inválido: cwd' };
+  if (!path.isAbsolute(normalizado.cwd)) return { decisao: 'deny', motivo: 'payload inválido: cwd' };
+  if (!dentroDoProjeto(normalizado.cwd, RAIZ)) return { decisao: 'allow', motivo: null };
   return adaptarEvento('PostToolUse', normalizado, { ...(settingsPath ? { settingsPath } : {}), env: process.env, cwd: normalizado.cwd });
 }
 

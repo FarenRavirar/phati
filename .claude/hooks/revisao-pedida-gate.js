@@ -43,7 +43,7 @@ const ALVO_PEDIDO = /codex|coderabbit\w*|revisores|\bbots\b|rotina de revisao|re
 const FORA_DO_PEDIDO = /\b(fallback|executor|executores|wrapper|padrao)\b/;
 const TESTE_COM_CODEX = /\bteste\w*\s+com\s+o\s+codex\b/;
 const ALVO_EXPLICITO = /coderabbit\w*|revisores|\bbots\b|rotina de revisao|revisao\s+(?:de|da|do)\s+pr\b|rotina-revisao-pr/;
-const NEGACAO = /\b(nao|nunca|jamais|sem|pare|parar|peca|cancele|bloque\w*|hook|evit\w*|proib\w*|errad[oa]\w*)\b/;
+const NEGACAO = /\b(nao|nunca|jamais|sem|pare|parar|cancele|bloque\w*|hook|evit\w*|proib\w*|errad[oa]\w*)\b/;
 // Alvo de revisão para a negação explícita que revoga o pedido.
 const ALVO_REVISAO = /revis\w*|rotina-revisao-pr|codex|coderabbit|\bbots\b/;
 // Pedido de revisão não expira por tempo; vale até revogação ou fechamento explícito da PR.
@@ -76,40 +76,63 @@ function numeroPR(texto) {
   return m ? Number(m[1]) : null;
 }
 
-// PR alvo de `gh pr comment ...` (número posicional ou URL /pull/N), pulando valores de flags.
-function numeroPRComando(cmd) {
-  let numero = null;
-  const COM_VALOR = new Set(['--body', '-b', '--body-file', '-F', '--repo', '-R', '--editor', '-e']);
+// Identidade completa da PR (host/owner/repo e número) pela URL do gh pr view.
+function identidadeDeUrl(url) {
+  const m = String(url || '').match(/^https?:\/\/([^/]+)\/([^/]+\/[^/]+)\/pull\/(\d+)(?:$|[?#/])/);
+  return m ? { repo: `${m[1].toLowerCase()}/${m[2]}`, repoGh: m[2], numero: Number(m[3]) } : null;
+}
+
+// Alvo de `gh pr comment ...`: número/URL explícito, repositório (`--repo`/`-R`) ou nada (implícito da branch).
+function alvoDoComentario(cmd) {
+  let alvo = null;
+  const COM_VALOR = new Set(['--body', '-b', '--body-file', '-F', '--editor', '-e']);
   try {
     percorrer(cmd, [null], (c) => {
-      if (numero !== null || c.nome !== 'gh') return;
+      if (alvo !== null || c.nome !== 'gh') return;
       const v = c.palavras.map((p) => p.v);
       const i = v.indexOf('pr');
       if (i < 0 || v[i + 1] !== 'comment') return;
+      const achado = { numero: null, repo: null };
       for (let k = i + 2; k < v.length; k++) {
         const t = v[k];
+        if (t === '--repo' || t === '-R') { achado.repo = v[k + 1] || null; k++; continue; }
+        if (t.startsWith('--repo=')) { achado.repo = t.slice('--repo='.length) || null; continue; }
+        if (t.startsWith('-R=')) { achado.repo = t.slice(3) || null; continue; }
         if (COM_VALOR.has(t)) { k++; continue; }
         if (t.startsWith('-')) continue;
-        if (/^\d+$/.test(t)) { numero = Number(t); return; }
-        const m = t.match(/\/pull\/(\d+)(?:$|[?#])/);
-        if (m) { numero = Number(m[1]); return; }
+        const url = identidadeDeUrl(t);
+        if (url) { achado.repo = url.repoGh; achado.numero = url.numero; continue; }
+        if (/^\d+$/.test(t) && achado.numero === null) achado.numero = Number(t);
       }
+      alvo = achado;
     });
   } catch {
-    const m = semAcento(cmd).match(/\bgh\s+pr\s+comment\s+(\d+)\b/);
-    return m ? Number(m[1]) : null;
+    const trecho = semAcento(cmd).match(/\bgh\s+pr\s+comment\b([^\n]*)/);
+    if (trecho) {
+      const repo = trecho[1].match(/(?:--repo|-R)\s+(\S+)/);
+      const url = trecho[1].match(/(?:^|\/)([^/\s]+\/[^/\s]+)\/pull\/(\d+)(?:$|[?#\s])/);
+      const numero = trecho[1].match(/(?:^|\s)(\d+)(?=\s|$)/);
+      alvo = {
+        numero: url ? Number(url[2]) : (numero ? Number(numero[1]) : null),
+        repo: url ? url[1] : (repo ? repo[1] : null),
+      };
+    }
   }
-  return numero;
+  return alvo;
 }
 
-function consultarPR(numero) {
-  const args = ['pr', 'view', ...(numero ? [String(numero)] : []), '--json', 'state,number'];
-  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 10000 });
+function consultarPR(alvo, cwd) {
+  const numero = alvo && typeof alvo === 'object' ? alvo.numero : alvo;
+  const repo = alvo && typeof alvo === 'object' ? alvo.repo : null;
+  const args = ['pr', 'view', ...(numero ? [String(numero)] : []), ...(repo ? ['--repo', repo] : []), '--json', 'state,number,url'];
+  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 10000, ...(cwd ? { cwd } : {}) });
   if (r.error || r.status !== 0) return { erro: `Não foi possível consultar a PR${numero ? ` #${numero}` : ''} com gh pr view; revisão bloqueada (${r.error?.message || `rc ${r.status}`}).` };
   try {
     const d = JSON.parse(r.stdout);
     if (!['OPEN', 'CLOSED', 'MERGED'].includes(d.state) || !Number.isInteger(d.number)) throw new Error('resposta inválida');
-    return { numero: d.number, state: d.state };
+    const identidade = identidadeDeUrl(d.url);
+    if (!identidade || identidade.numero !== d.number) throw new Error('resposta inválida');
+    return { numero: d.number, state: d.state, repo: identidade.repo };
   } catch { return { erro: 'Resposta inválida de gh pr view; revisão bloqueada.' }; }
 }
 
@@ -288,17 +311,37 @@ function decidir(entrada, home = os.homedir()) {
     ? (pedidoValido(estado) ? estado : null)
     : (repo !== null && pedidoValido(repo) ? repo : null);
   if (!pedido) return { motivo: MOTIVO };
-  const alvoComando = entrada.tool_name === 'Bash'
-    ? numeroPRComando(entrada.tool_input && typeof entrada.tool_input.command === 'string' ? entrada.tool_input.command : '')
-    : null;
-  const consulta = consultarPR(pedido.pr || alvoComando);
+  const cwd = typeof entrada.cwd === 'string' && entrada.cwd ? entrada.cwd : undefined;
+  const ehBash = entrada.tool_name === 'Bash';
+  const comando = ehBash && entrada.tool_input && typeof entrada.tool_input.command === 'string' ? entrada.tool_input.command : '';
+  const alvoComando = ehBash ? alvoDoComentario(comando) : null;
+  // Alvo real da ação: no comentário, número/URL/repo explícitos ou a PR da branch atual; na skill, a PR ligada.
+  const alvo = ehBash
+    ? { numero: alvoComando?.numero ?? null, repo: alvoComando?.repo ?? null }
+    : { numero: pedido.pr ?? null, repo: null };
+  const consulta = consultarPR(alvo, cwd);
   if (consulta.erro) return { motivo: `[revisao-pedida-gate] ${consulta.erro}` };
   if (consulta.state !== 'OPEN') return { motivo: `[revisao-pedida-gate] PR #${consulta.numero} está ${consulta.state}; pedido invalidado.` };
-  if (!pedido.pr) {
-    const vinculado = { ...pedido, pr: consulta.numero };
-    gravarEstado(entrada, home, vinculado);
+  let pedidoNumero = pedido.pr ?? null;
+  let pedidoRepo = pedido.repo ?? null;
+  if (pedidoNumero && !pedidoRepo) {
+    const propria = consultarPR({ numero: pedidoNumero }, cwd);
+    if (propria.erro) return { motivo: `[revisao-pedida-gate] ${propria.erro}` };
+    if (propria.state !== 'OPEN') return { motivo: `[revisao-pedida-gate] PR #${propria.numero} está ${propria.state}; pedido invalidado.` };
+    pedidoNumero = propria.numero;
+    pedidoRepo = propria.repo;
+    gravarEstado(entrada, home, { ...pedido, pr: pedidoNumero, repo: pedidoRepo });
   }
-  if (alvoComando && alvoComando !== consulta.numero) return { motivo: `[revisao-pedida-gate] pedido vinculado à PR #${consulta.numero}; ação em PR #${alvoComando} bloqueada.` };
+  if (!pedidoNumero) {
+    gravarEstado(entrada, home, { ...pedido, pr: consulta.numero, repo: consulta.repo });
+    return null;
+  }
+  if (consulta.numero !== pedidoNumero) {
+    return { motivo: `[revisao-pedida-gate] pedido vinculado à PR #${pedidoNumero}; ação em PR #${consulta.numero} bloqueada.` };
+  }
+  if (pedidoRepo && consulta.repo !== pedidoRepo) {
+    return { motivo: `[revisao-pedida-gate] pedido vinculado ao repositório ${pedidoRepo}; ação no repositório ${consulta.repo} bloqueada.` };
+  }
   return null;
 }
 

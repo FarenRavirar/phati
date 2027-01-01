@@ -31,7 +31,15 @@ if [ "$FAKE_MODO" = prompt ]; then for ultimo; do :; done; printf '%s\n' "$ultim
 if [ "$FAKE_MODO" = argumentos ]; then echo "args:$*" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
 if [ "$FAKE_MODO" = modelo ]; then echo '{"type":"error","error":{"message":"Model unavailable: openai/gpt-6-luna"}}'; exit 0; fi
 if [ "$FAKE_MODO" = aprovacao ]; then echo '{"type":"text","part":{"text":"APROVACAO_PENDENTE: commit"}}'; exit 0; fi
-if [ "$FAKE_MODO" = revisor ]; then echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0; fi
+if [ "$FAKE_MODO" = revisor ] || [ "$FAKE_MODO" = revisor-contagem-meio ] || [ "$FAKE_MODO" = revisor-erro ]; then
+  for s in differential-review insecure-defaults sharp-edges karpathy-guidelines; do
+    printf '{"type":"tool_use","timestamp":1,"sessionID":"s","part":{"type":"tool","tool":"read","state":{"status":"completed","input":{"path":".agents/skills/%s/SKILL.md"}}}}\\n' "$s"
+  done
+  if [ "$FAKE_MODO" = revisor-erro ]; then echo '{"type":"error","error":{"message":"quota exceeded"}}'; echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0; fi
+  if [ "$FAKE_MODO" = revisor-contagem-meio ]; then echo '{"type":"text","part":{"text":"bloqueantes: 0\\nainda revisando\\n"}}'; exit 0; fi
+  echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0
+fi
+if [ "$FAKE_MODO" = revisor-sem-skills ]; then echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0; fi
 if [ "$FAKE_MODO" = revisor-sem-contagem ]; then echo '{"type":"text","part":{"text":"revisão sem contagem"}}'; exit 0; fi
 if [ "$FAKE_MODO" = ocupado ]; then echo 'resource busy' >&2; exit 1; fi
 if [ "$FAKE_MODO" = ambiente ]; then printf 'gh:%s\ngit:%s\n' "$GH_CONFIG_DIR" "$GIT_TERMINAL_PROMPT" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
@@ -488,6 +496,62 @@ test('--revisor: registra no repositório alvo, não no repositório do wrapper'
   assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
   const rev = require(path.join(amb.repo, 'scripts', 'revisao-pre-commit.js'));
   assert.equal(rev.verificar(outro, { padrao: 'deepseek' }).ok, true);
+});
+
+test('--revisor: relatório só de texto com bloqueantes: 0, sem leitura observada, não registra marcador', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-sem-skills' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: skills do lock não carregadas pelo revisor/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: bloqueantes fora da última linha do relatório não registra marcador', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-contagem-meio' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: relatório sem linha bloqueantes/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: turno com evento de erro não registra marcador mesmo com bloqueantes: 0 e skills lidas', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-erro' });
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: limite/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: módulo de revisão vem do repositório do wrapper, não do PHATI_REPO antigo', () => {
+  const amb = ambienteRevisor();
+  const antigo = repositorioRevisor(amb, 'checkout-antigo');
+  const modulo = path.join(antigo, 'scripts', 'revisao-pre-commit.js');
+  const fonte = fs.readFileSync(modulo, 'utf8').replace('skillsDeChamadas, ', '');
+  assert.doesNotMatch(fonte, /module\.exports.*skillsDeChamadas/);
+  fs.writeFileSync(modulo, fonte);
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, PHATI_REPO: antigo, FAKE_MODO: 'revisor' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  const rev = require(path.join(amb.repo, 'scripts', 'revisao-pre-commit.js'));
+  assert.equal(rev.verificar(amb.repo, { padrao: 'deepseek' }).ok, true);
+});
+
+test('--revisor: cópia fora do repositório com PHATI_REPO sem skillsDeChamadas falha com motivo claro', () => {
+  const amb = ambienteRevisor();
+  const antigo = repositorioRevisor(amb, 'checkout-antigo');
+  const modulo = path.join(antigo, 'scripts', 'revisao-pre-commit.js');
+  fs.writeFileSync(modulo, fs.readFileSync(modulo, 'utf8').replace('skillsDeChamadas, ', ''));
+  const copia = path.join(amb.dir, 'instalado', 'bin');
+  fs.mkdirSync(copia, { recursive: true });
+  const wrapperCopiado = path.join(copia, 'phati-executor-deepseek');
+  fs.copyFileSync(WRAPPER, wrapperCopiado);
+  fs.chmodSync(wrapperCopiado, 0o755);
+  const env = { ...process.env, ...amb.base, ...amb.extra, PHATI_REPO: antigo, FAKE_LOG: amb.log, FAKE_MODO: 'revisor' };
+  delete env.PHATI_EXECUTOR_ATIVO;
+  const r = spawnSync('bash', [wrapperCopiado, '--deepseek', '--revisor', amb.repo, 'tarefa'], { env, encoding: 'utf8', timeout: 20000 });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(motivoDe(r), 'revisao_pre_commit_sem_skillsDeChamadas');
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
 });
 
 test('alvo com plugin do projeto falso ainda recebe o plugin canônico', () => {

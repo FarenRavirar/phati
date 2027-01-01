@@ -1,0 +1,46 @@
+#!/usr/bin/env node
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { gitCommonDir, chaveProjeto, dentroDoProjeto } = require('./escopo-projeto.js');
+
+test('gitCommonDir e dentroDoProjeto reconhecem checkout e worktree e recusam outro repositório', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'escopo-projeto-'));
+  const repo = path.join(base, 'repo');
+  fs.mkdirSync(repo);
+  const git = (dir, args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const worktree = path.join(base, 'worktree');
+  try {
+    assert.equal(git(repo, ['init', '-q']).status, 0);
+    git(repo, ['config', 'user.email', 'teste@example.com']);
+    git(repo, ['config', 'user.name', 'Teste']);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git(repo, ['add', 'a.txt']);
+    assert.equal(git(repo, ['commit', '-q', '-m', 'base']).status, 0);
+    const add = git(repo, ['worktree', 'add', '-q', '--detach', worktree, 'HEAD']);
+    assert.equal(add.status, 0, add.stderr);
+    const outro = path.join(base, 'outro');
+    fs.mkdirSync(outro);
+    assert.equal(git(outro, ['init', '-q']).status, 0);
+
+    assert.equal(dentroDoProjeto(repo, repo), true);
+    const sub = path.join(worktree, 'sub');
+    assert.equal(dentroDoProjeto(sub, repo), false);
+    fs.mkdirSync(sub);
+    assert.equal(dentroDoProjeto(sub, repo), true);
+    assert.equal(dentroDoProjeto(outro, repo), false);
+    assert.equal(dentroDoProjeto('relativo', repo), false);
+    assert.equal(dentroDoProjeto(path.join(base, 'nao-existe'), repo), false);
+    assert.equal(gitCommonDir(worktree), gitCommonDir(repo));
+    assert.notEqual(gitCommonDir(outro), gitCommonDir(repo));
+    assert.equal(chaveProjeto(worktree), chaveProjeto(repo));
+  } finally {
+    git(repo, ['worktree', 'remove', '--force', worktree]);
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

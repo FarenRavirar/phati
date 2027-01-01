@@ -56,3 +56,22 @@ test('codex-stop executar nega payload inválido e libera Stop curto', () => {
   const r = stop.executar({ hook_event_name: 'Stop', session_id: 's1', cwd: RAIZ, last_assistant_message: 'ok', transcript_path: null, stop_hook_active: false });
   assert.equal(r.decisao, 'allow');
 });
+
+test('codex-stop ignora projeto alheio: hook global não bloqueia sessão de outro repositório', () => {
+  const alheio = homeTemp();
+  const home = homeTemp();
+  try {
+    const payload = {
+      hook_event_name: 'Stop', session_id: 'sess-outro', cwd: alheio,
+      stop_hook_active: false, transcript_path: null,
+      last_assistant_message: 'linha um\nlinha dois',
+    };
+    const r = rodar(payload, home);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.equal(stop.executar(payload).decisao, 'allow');
+  } finally {
+    fs.rmSync(alheio, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

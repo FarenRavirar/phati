@@ -207,3 +207,26 @@ test('configurações usam comandos fixos sem resolver checkout ativo e mantêm 
     fs.rmSync(pasta, { recursive: true, force: true });
   }
 });
+
+test('worktree do phati é aceito pelo adaptador; diretório de outro repositório é recusado', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-userpromptsubmit-wt-'));
+  try {
+    const { gitCommonDir, dentroDoProjeto } = require('./escopo-projeto.js');
+    const comum = gitCommonDir(RAIZ);
+    const worktree = path.join(base, 'worktree');
+    const gitdir = path.join(base, 'gitdir');
+    fs.mkdirSync(worktree);
+    fs.mkdirSync(gitdir, { recursive: true });
+    fs.writeFileSync(path.join(gitdir, 'commondir'), `${comum}\n`);
+    fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${gitdir}\n`);
+    assert.equal(dentroDoProjeto(worktree, RAIZ), true);
+    const { validar } = require('./codex-userpromptsubmit.js');
+    assert.equal(validar(payload({ cwd: worktree })), null);
+    const outro = path.join(base, 'outro');
+    fs.mkdirSync(path.join(outro, '.git'), { recursive: true });
+    assert.equal(dentroDoProjeto(outro, RAIZ), false);
+    assert.equal(validar(payload({ cwd: outro })), 'cwd fora do repositório');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

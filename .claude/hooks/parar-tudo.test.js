@@ -53,10 +53,10 @@ test('starttime divergente não mata o grupo', async (t) => {
   assert.equal(hook.starttime(child.pid), value);
 });
 
-test('ordens excluem para a/o/mim/que e esperando; prompt normal não libera, liberado libera', (t) => {
+test('ordens exigem o prompt inteiro: preposição para não para; prompt normal não libera, liberado libera', (t) => {
   const a = ambiente(t);
-  for (const p of ['para a tela', 'para o teste', 'para mim', 'para que funcione', 'esperando']) assert.equal(hook.ehOrdem(p), false, p);
-  for (const p of ['para', 'pare', 'parar tudo', 'para tudo', 'cancela']) assert.equal(hook.ehOrdem(p), true, p);
+  for (const p of ['Para depurar o teste, veja os logs', 'para a tela', 'para o teste', 'para mim', 'para que funcione', 'esperando']) assert.equal(hook.ehOrdem(p), false, p);
+  for (const p of ['para', 'pare', 'parar tudo', 'para tudo', 'cancela', 'para tudo!']) assert.equal(hook.ehOrdem(p), true, p);
   hook.run({ hook_event_name: 'UserPromptSubmit', session_id: 's2', prompt: 'para tudo' }, a.env);
   hook.run({ hook_event_name: 'UserPromptSubmit', session_id: 's2', prompt: 'continue a tarefa' }, a.env);
   assert.equal(JSON.parse(fs.readFileSync(hook.estadoPath(a.home, 's2'))).stop, true);

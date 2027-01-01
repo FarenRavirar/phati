@@ -30,9 +30,19 @@ function comEstado(fn) {
   const gh = path.join(bin, 'gh');
   fs.writeFileSync(gh, `#!/bin/sh
 [ "$PHATI_TEST_GH_FAIL" = 1 ] && exit 7
-NUM=12
-for x in "$@"; do case "$x" in [0-9]*) NUM="$x";; esac; done
-printf '{"state":"%s","number":%s}\n' "\${PHATI_TEST_GH_STATE:-OPEN}" "$NUM"
+NUM=""
+REPO="\${PHATI_TEST_GH_REPO:-octo/repo}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo|-R) REPO="$2"; shift 2 ;;
+    --repo=*) REPO="\${1#--repo=}"; shift ;;
+    --json) shift 2 ;;
+    [0-9]*) NUM="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+[ -n "$NUM" ] || NUM="\${PHATI_TEST_GH_IMPLICIT:-12}"
+printf '{"state":"%s","number":%s,"url":"https://github.com/%s/pull/%s"}\n' "\${PHATI_TEST_GH_STATE:-OPEN}" "$NUM" "$REPO" "$NUM"
 `); fs.chmodSync(gh, 0o755);
   const cwd = path.join(base, 'repo');
   fs.mkdirSync(cwd, { recursive: true });
@@ -737,5 +747,50 @@ test('infeliz: pergunta e citação não autorizam, e revogação cancela', () =
     rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
     rodar(prompt(cwd, 'Não peça revisão de PR'));
     assert.equal(negado(rodar(skill(cwd))), true);
+  });
+});
+
+test('feliz: "Peça revisão ao Codex na PR 12" é pedido afirmativo, não negação', () => {
+  assert.equal(pediuRevisao('Peça revisão ao Codex na PR 12'), true);
+  assert.equal(negaRevisao('Peça revisão ao Codex na PR 12'), false);
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Peça revisão ao Codex na PR 12'));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+    assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true);
+  });
+});
+
+test('infeliz: gh pr comment implícito depois de trocar de branch bloqueia PR diferente', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    const saida = rodar({
+      hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash',
+      tool_input: { command: "gh pr comment --body '@codex review'" },
+    }, { PHATI_TEST_GH_IMPLICIT: '13' });
+    assert.equal(negado(saida), true);
+    assert.match(saida.hookSpecificOutput.permissionDecisionReason, /PR #12.*PR #13/);
+  });
+});
+
+test('feliz: gh pr comment implícito na mesma PR da branch passa', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    const saida = rodar({
+      hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash',
+      tool_input: { command: "gh pr comment --body '@codex review'" },
+    }, { PHATI_TEST_GH_IMPLICIT: '12' });
+    assert.equal(permitido(saida), true);
+  });
+});
+
+test('infeliz: comentário na PR de outro repositório bloqueia pela identidade completa', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    const saida = rodar({
+      hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash',
+      tool_input: { command: "gh pr comment 12 --repo outro/repo --body '@codex review'" },
+    });
+    assert.equal(negado(saida), true);
+    assert.match(saida.hookSpecificOutput.permissionDecisionReason, /outro\/repo/);
   });
 });

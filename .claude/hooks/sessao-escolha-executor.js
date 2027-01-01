@@ -21,6 +21,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const gate = require(path.join(__dirname, 'executor-padrao-gate.js'));
+const harness = require(path.join(__dirname, 'harness-executor-gate.js'));
 
 function contexto(padrao) {
   if (padrao) {
@@ -40,7 +41,9 @@ function contexto(padrao) {
 function padraoDaSessao(entrada, home) {
   const id = entrada && entrada.session_id;
   if (!gate.sessaoValida(id)) return null;
-  return gate.lerEstado(gate.caminhoEstado(home, id)).padrao;
+  // O estado do harness é a fonte do gate; o estado legado executor-padrao é lido por harness.read.
+  const estado = harness.read(home, id);
+  return estado.bad ? null : estado.executor;
 }
 
 function montarSaida(entrada, home) {

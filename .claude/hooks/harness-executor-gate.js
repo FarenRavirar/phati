@@ -4,13 +4,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { percorrer } = require(path.join(__dirname, 'shell-analise.js'));
-const { interpretarPrompt, ehFalaDoMantenedor } = require(path.join(__dirname, 'executor-padrao-gate.js'));
+const { interpretarPrompt, ehFalaDoMantenedor, lerEstado, caminhoEstado } = require(path.join(__dirname, 'executor-padrao-gate.js'));
 const MOD = { luna: 'openai/gpt-6-luna', deepseek: 'deepseek/deepseek-chat', haiku: 'haiku' };
 const Q = 'Qual executor usar neste chat?';
 const choices = { Luna: 'luna', DeepSeek: 'deepseek', Haiku: 'haiku' };
 const valid = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id);
 const file = (h, id) => path.join(h, '.claude/state/harness-executor', `${id}.json`);
-function read(h, id) { if (!valid(id)) return { bad: true }; try { const d = JSON.parse(fs.readFileSync(file(h,id),'utf8')); if (!d || Array.isArray(d) || typeof d !== 'object' || (d.executor !== null && !Object.hasOwn(MOD,d.executor)) || typeof d.stop !== 'boolean') return { bad:true }; return d; } catch(e) { return e.code === 'ENOENT' ? { executor:null, stop:false } : { bad:true }; } }
+function read(h, id) { if (!valid(id)) return { bad: true }; try { const d = JSON.parse(fs.readFileSync(file(h,id),'utf8')); if (!d || Array.isArray(d) || typeof d !== 'object' || (d.executor !== null && !Object.hasOwn(MOD,d.executor)) || typeof d.stop !== 'boolean') return { bad:true }; return d; } catch(e) { if (e.code !== 'ENOENT') return { bad:true }; const legado = lerEstado(caminhoEstado(h,id)); const executor = !legado.invalido && legado.padrao && Object.hasOwn(MOD,legado.padrao) ? legado.padrao : null; return { executor, stop:false }; } }
 function write(h,id,d) { if (!valid(id)) return false; try { const f=file(h,id); fs.mkdirSync(path.dirname(f),{recursive:true}); const t=`${f}.${process.pid}.tmp`; fs.writeFileSync(t,JSON.stringify(d)); fs.renameSync(t,f); return true; } catch { return false; } }
 const deny = (s) => ({ hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:`[harness-executor-gate] ${s}`} });
 const tocaEstado = (texto) => /(?:^|[\\/])\.claude[\\/]state(?:[\\/]|$)/.test(texto || '');

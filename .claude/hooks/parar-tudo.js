@@ -6,14 +6,11 @@ const { spawnSync } = require('node:child_process');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const harness = require(path.join(__dirname, 'harness-executor-gate.js'));
 
+// Ordem de parada só quando o prompt inteiro é o comando: "Para depurar o teste, veja os logs" é pedido normal.
+const ORDEM_PARADA = /^(?:para|pare|cancela|stop|parar tudo|para tudo|pare tudo)[.!]?$/i;
 function ehOrdem(prompt) {
   if (typeof prompt !== 'string') return false;
-  const p = prompt.trim().toLocaleLowerCase('pt-BR');
-  if (/^esperando\b/.test(p)) return false;
-  if (/^(?:para|pare|parar tudo|para tudo|cancela)\b/.test(p)) {
-    return !/^(?:para|pare)\s+(?:a|o|mim|que)\b/.test(p);
-  }
-  return false;
+  return ORDEM_PARADA.test(prompt.trim());
 }
 function starttime(pid) {
   try { return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /, '').trim().split(/\s+/)[19]; } catch { return null; }
