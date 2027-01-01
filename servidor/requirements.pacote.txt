@@ -130,15 +130,15 @@ numpy==2.5.5 \
     #   rasterio
     #   shapely
     #   supermercado
-pmtiles==3.8.1 \
-    --hash=sha256:0f594a61b37fca039f06162428781f76a4233f5beea94444702f0dc41f20f007 \
-    --hash=sha256:718561bb21f8c7dd5464fdcc3b9ad0e7b1c917be60ddfdf9a5ab56b8c67f7bde
+pmtiles==3.8.2 \
+    --hash=sha256:0adce945de29ede94c551bb6498db20624759faba6cb4bfb3efbfc4dc66fdfce \
+    --hash=sha256:32248f65ac1bb19f1e03ed196b82aec3c296f29af04824a9158ab2479ebb59d7
     # via
     #   -r C:/Users/paulo/AppData/Local/Temp/claude/pins.in
     #   rio-pmtiles
-pyparsing==3.3.3 \
-    --hash=sha256:928ae7e20211f3b6f3915a72f06a0cfd29ab9d24279dd6346b6b1a7146397d36 \
-    --hash=sha256:ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4
+pyparsing==3.3.4 \
+    --hash=sha256:908d480b884e4c8418067f47abf4c4a90ac920b2b4e9436d6ca18080337b2dac \
+    --hash=sha256:dc235457bb2f8ec8dd7c902195634c4287a65c7a8cd616570a530538299fc260
     # via
     #   -r C:/Users/paulo/AppData/Local/Temp/claude/pins.in
     #   rasterio
@@ -375,9 +375,9 @@ supermercado==0.4.0 \
     # via
     #   -r C:/Users/paulo/AppData/Local/Temp/claude/pins.in
     #   rio-pmtiles
-tqdm==4.70.1 \
-    --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73 \
-    --hash=sha256:cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4
+tqdm==4.70.2 \
+    --hash=sha256:5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e \
+    --hash=sha256:ade66c02b42aad5b97ae4ac56d6a3811e1bba404be081ae325e95d510f39079c
     # via
     #   -r C:/Users/paulo/AppData/Local/Temp/claude/pins.in
     #   rio-pmtiles
