@@ -163,7 +163,7 @@ function decidir(payload) {
   if (bloqueantesDoRelatorio(texto) !== 0) {
     return { acao: 'nao-registrar', motivo: 'última linha "bloqueantes:" do relatório ausente ou diferente de 0' };
   }
-  const r = registrar(raiz, { skills: obrigatorias, bloqueantes: 0 });
+  const r = registrar(raiz, { skills: obrigatorias, bloqueantes: 0, executor: 'subagente', modelo: 'haiku' });
   if (!r.ok) return { acao: 'nao-registrar', motivo: r.motivo };
   return { acao: 'registrado', hash: r.hash, raiz };
 }

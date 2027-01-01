@@ -1,9 +1,13 @@
 {
   "permissions": {
-    "defaultMode": "default",
     "disableBypassPermissionsMode": "disable",
     "blockReadsOutsideWorkingDirectories": false,
     "blockWritesOutsideWorkingDirectories": false,
+    "additionalDirectories": [
+      "../.claude",
+      "../.config/ponytail",
+      "../phati-specs"
+    ],
     "allow": [
       "Edit",
       "Write",
@@ -163,6 +167,7 @@
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sugestoes-pendentes.js\"" }] }
     ],
     "PreToolUse": [
+      {"matcher":"Agent|Workflow|SendMessage|Bash|Edit|Write|mcp__phati-executor__phati_executor|AskUserQuestion","hooks":[{"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-executor-gate.js\""}]},
       {
         "matcher": "Read",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rtk-read-gate.js\"" }]
@@ -220,6 +225,7 @@
       }
     ],
     "PostToolUse": [
+      {"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-executor-gate.js\""}]},
       {
         "matcher": "AskUserQuestion",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
@@ -258,6 +264,8 @@
     "UserPromptSubmit": [
       {
         "hooks": [
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/parar-tudo.js\"" },
+          {"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-executor-gate.js\""},
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-sessao.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" },
@@ -271,6 +279,12 @@
     "ponytail@ponytail": true,
     "humanizer@humanizer": true,
     "caveman@caveman": true,
-    "pyright-lsp@claude-plugins-official": true
-  }
+    "pyright-lsp@claude-plugins-official": true,
+    "rust-analyzer-lsp@claude-plugins-official": true
+  },
+  "enabledMcpjsonServers": ["context7", "phati-executor"],
+  "disabledMcpjsonServers": ["magic"],
+  "enableAllProjectMcpServers": true,
+  "outputStyle": "Concise",
+  "agent": "orquestrador"
 }

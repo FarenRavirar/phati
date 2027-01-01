@@ -4,7 +4,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { processarPrompt, sessaoValida } = require('./executor-padrao-gate.js');
+const { adaptarEvento } = require('./adaptador-executor.js');
+const { sessaoValida } = require('./executor-padrao-gate.js');
 
 const RAIZ = fs.realpathSync(path.resolve(__dirname, '..', '..'));
 const CAMPOS = new Set([
@@ -40,11 +41,35 @@ function validar(payload) {
   return null;
 }
 
-function adaptar(payload, home = process.env.HOME || os.homedir()) {
+function executar(payload, home = process.env.HOME || os.homedir(), { settingsPath } = {}) {
   const motivo = validar(payload);
-  if (motivo) return false;
-  processarPrompt(payload, home);
-  return true;
+  if (motivo) return { aceito: false, motivo };
+  const resultado = adaptarEvento('UserPromptSubmit', payload, {
+    ...(settingsPath ? { settingsPath } : {}),
+    env: { ...process.env, HOME: home },
+    cwd: payload.cwd,
+  });
+  return { aceito: true, resultado };
+}
+
+// Mantém o contrato booleano de antes; o encanamento principal usa `executar` para
+// propagar o `additionalContext` e o bloqueio devolvidos pelos hooks de settings.json.
+function adaptar(payload, home = process.env.HOME || os.homedir(), opcoes = {}) {
+  return executar(payload, home, opcoes).aceito;
+}
+
+function emitir(execucao) {
+  if (!execucao?.aceito) return;
+  const r = execucao.resultado;
+  if (r.decisao === 'block') {
+    console.log(JSON.stringify({ decision: 'block', reason: r.motivo || 'hook bloqueou o prompt' }));
+    return;
+  }
+  if (r.additionalContext) {
+    console.log(JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: r.additionalContext },
+    }));
+  }
 }
 
 function principal() {
@@ -58,9 +83,9 @@ function principal() {
     } catch {
       return;
     }
-    adaptar(payload);
+    emitir(executar(payload));
   });
 }
 
-module.exports = { validar, adaptar, dentroDaRaiz };
+module.exports = { validar, adaptar, executar, emitir, dentroDaRaiz };
 if (require.main === module) principal();

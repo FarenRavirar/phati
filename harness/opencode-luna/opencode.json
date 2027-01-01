@@ -1,0 +1,40 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "share": "disabled",
+  "autoupdate": false,
+  "enabled_providers": [
+    "openai"
+  ],
+  "disabled_providers": [
+    "deepseek"
+  ],
+  "model": "openai/gpt-6-luna",
+  "small_model": "openai/gpt-6-luna",
+  "agent": {
+    "title": {
+      "disable": true
+    },
+    "compaction": {
+      "disable": true
+    },
+    "build": {
+      "steps": 300
+    }
+  },
+  "permissions": [
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "execute",
+      "resource": "*",
+      "effect": "deny"
+    }
+  ],
+  "experimental": {
+    "openTelemetry": false,
+    "full_codemode": true
+  }
+}

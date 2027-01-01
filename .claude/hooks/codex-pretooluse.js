@@ -12,10 +12,15 @@ function normalizar(payload) {
 
 function emitir(veredito) {
   const hookSpecificOutput = { hookEventName: 'PreToolUse' };
-  if (veredito.decisao === 'allow' && veredito.updatedInput !== undefined) {
-    hookSpecificOutput.permissionDecision = 'allow';
-    hookSpecificOutput.updatedInput = veredito.updatedInput;
-  } else if (veredito.decisao !== 'allow') {
+  if (veredito.decisao === 'allow') {
+    if (veredito.updatedInput !== undefined) {
+      hookSpecificOutput.permissionDecision = 'allow';
+      hookSpecificOutput.updatedInput = veredito.updatedInput;
+    }
+    if (typeof veredito.additionalContext === 'string' && veredito.additionalContext) {
+      hookSpecificOutput.additionalContext = veredito.additionalContext;
+    }
+  } else {
     hookSpecificOutput.permissionDecision = 'deny';
     hookSpecificOutput.permissionDecisionReason = veredito.motivo || 'hook sem motivo';
   }

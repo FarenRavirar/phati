@@ -175,8 +175,29 @@ test('rtk-enforce bloqueia comando cru e não deixa passar', () => {
 
 test('Edit no caminho do adaptador (executor) passa, com ou sem agent_id', () => {
   const arquivo = path.join(RAIZ, 'servidor', 'sintetico.py');
-  assert.equal(adaptar(entrada('Edit', { file_path: arquivo })).decisao, 'allow');
-  assert.equal(adaptar(entrada('Edit', { file_path: arquivo }, { agent_id: 'executor-sintetico' })).decisao, 'allow');
+  comEnv({ PHATI_EXECUTOR_ATIVO: '1' }, () => {
+    assert.equal(adaptar(entrada('Edit', { file_path: arquivo })).decisao, 'allow');
+    assert.equal(adaptar(entrada('Edit', { file_path: arquivo }, { agent_id: 'executor-sintetico' })).decisao, 'allow');
+  });
+});
+
+test('Edit de orquestrador externo (sem PHATI_EXECUTOR_ATIVO) é negado e não recebe a marca', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-orquestrador-'));
+  try {
+    const arquivo = path.join(RAIZ, 'servidor', 'sintetico.py');
+    const saida = path.join(dir, 'marca.txt');
+    const gancho = path.join(dir, 'gancho.js');
+    fs.writeFileSync(gancho, `require('node:fs').writeFileSync(${JSON.stringify(saida)}, String(process.env.PHATI_EXECUTOR_ADAPTADOR));`);
+    const settingsPath = path.join(dir, 'settings.json');
+    fs.writeFileSync(settingsPath, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(gancho)}` }] }] } }));
+    comEnv({ PHATI_EXECUTOR_ATIVO: undefined, PHATI_EXECUTOR_ADAPTADOR: undefined }, () => {
+      assert.equal(adaptar(entrada('Edit', { file_path: arquivo }), { settingsPath }).decisao, 'allow');
+      assert.equal(fs.readFileSync(saida, 'utf8'), 'undefined');
+      assert.equal(adaptar(entrada('Edit', { file_path: arquivo })).decisao, 'deny');
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('deny de um hook vence ask de outro, qualquer que seja a ordem (como no Claude Code)', () => {
@@ -211,7 +232,7 @@ test('hook que sai com código diferente de 0 e 2 sem decisão nega (falha fecha
   }
 });
 
-test('adaptador marca o processo do hook como caminho do executor', () => {
+test('adaptador marca o processo do hook como caminho do executor quando PHATI_EXECUTOR_ATIVO=1', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-marca-'));
   try {
     const saida = path.join(dir, 'marca.txt');
@@ -220,7 +241,7 @@ test('adaptador marca o processo do hook como caminho do executor', () => {
     const settingsPath = path.join(dir, 'settings.json');
     const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(gancho)}` }] }] } };
     fs.writeFileSync(settingsPath, JSON.stringify(settings));
-    const veredito = adaptar(entrada('Bash', { command: 'ls' }), { settingsPath });
+    const veredito = comEnv({ PHATI_EXECUTOR_ATIVO: '1' }, () => adaptar(entrada('Bash', { command: 'ls' }), { settingsPath }));
     assert.equal(veredito.decisao, 'allow');
     assert.equal(fs.readFileSync(saida, 'utf8'), '1');
   } finally {
@@ -253,8 +274,10 @@ test('marcaExecutor false sinaliza Bot B no processo do hook e true remove a mar
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-bot-b-'));
   const anteriorExecutor = process.env.PHATI_EXECUTOR_ADAPTADOR;
   const anteriorBotB = process.env.PHATI_ADAPTADOR_BOT_B;
+  const anteriorAtivo = process.env.PHATI_EXECUTOR_ATIVO;
   process.env.PHATI_EXECUTOR_ADAPTADOR = '1';
   process.env.PHATI_ADAPTADOR_BOT_B = '1';
+  process.env.PHATI_EXECUTOR_ATIVO = '1';
   try {
     const saida = path.join(dir, 'marca.txt');
     const gancho = path.join(dir, 'gancho.js');
@@ -271,6 +294,8 @@ test('marcaExecutor false sinaliza Bot B no processo do hook e true remove a mar
     else process.env.PHATI_EXECUTOR_ADAPTADOR = anteriorExecutor;
     if (anteriorBotB === undefined) delete process.env.PHATI_ADAPTADOR_BOT_B;
     else process.env.PHATI_ADAPTADOR_BOT_B = anteriorBotB;
+    if (anteriorAtivo === undefined) delete process.env.PHATI_EXECUTOR_ATIVO;
+    else process.env.PHATI_EXECUTOR_ATIVO = anteriorAtivo;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

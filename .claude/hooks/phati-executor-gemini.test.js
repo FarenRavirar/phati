@@ -20,6 +20,7 @@ const CHAVE_TATI = 'CHAVE-TATI-FALSA-002';
 
 // Falso opencode: registra a chave que enxergou no auth.json temporário e as aprovações.
 const FALSO_OPENCODE = `#!/usr/bin/env bash
+if [ "$FAKE_MODO" = plugins ]; then find "$XDG_CONFIG_HOME/opencode/plugins" -maxdepth 1 -type f -printf '%f\\n' 2>/dev/null | sort > "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
 node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.env.XDG_DATA_HOME+"/opencode/auth.json","utf8"));fs.appendFileSync(process.env.FAKE_LOG,"chave:"+(d.google&&d.google.key)+"\\n");fs.appendFileSync(process.env.FAKE_LOG,"aprov:"+process.env.PHATI_APROVADOS+"\\n");'
 if [ "$FAKE_MODO" = limite ]; then echo '{"type":"error","error":{"message":"quota exceeded"}}'; exit 0; fi
 if [ "$FAKE_MODO" = retry ]; then echo '{"type":"retry","error":{"type":"provider.rate-limit","status":429}}'; sleep 120; exit 0; fi
@@ -326,3 +327,14 @@ test('systemd: opencode travado passa do prazo, vira timeout (código 6) e para 
   assert.match(r.stdout, /status: timeout/);
   assert.match(systemd, /^systemctl:--user stop phati-executor-gemini-/m);
 });
+
+test('alvo com plugin do projeto falso ainda recebe o plugin canônico', () => {
+  const amb = ambiente();
+  const alvo = path.join(amb.dir, 'alvo-com-plugin');
+  fs.mkdirSync(path.join(alvo, '.opencode', 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(alvo, '.opencode', 'plugins', 'phati-gates.js'), '// falso\n');
+  const r = rodar(['ph', alvo, 'tarefa'], amb, { FAKE_MODO: 'plugins', PHATI_GEMINI_RAIZ: amb.dir });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal((logDe(amb) || '').trim(), 'plugin.js');
+});
+

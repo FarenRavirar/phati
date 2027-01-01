@@ -26,13 +26,21 @@ function envelhecer(estado, ms) {
 function comEstado(fn) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-revisao-pedida-'));
   const estado = path.join(base, 'estado');
+  const bin = path.join(base, 'bin'); fs.mkdirSync(bin);
+  const gh = path.join(bin, 'gh');
+  fs.writeFileSync(gh, `#!/bin/sh
+[ "$PHATI_TEST_GH_FAIL" = 1 ] && exit 7
+NUM=12
+for x in "$@"; do case "$x" in [0-9]*) NUM="$x";; esac; done
+printf '{"state":"%s","number":%s}\n' "\${PHATI_TEST_GH_STATE:-OPEN}" "$NUM"
+`); fs.chmodSync(gh, 0o755);
   const cwd = path.join(base, 'repo');
   fs.mkdirSync(cwd, { recursive: true });
   const rodar = (payload, envExtra = {}) => {
     const r = spawnSync(process.execPath, [HOOK], {
       input: JSON.stringify(payload),
       encoding: 'utf8',
-      env: { ...process.env, PHATI_ESTADO_REVISAO_DIR: estado, HOME: base, ...envExtra },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PHATI_TEST_GH_STATE: 'OPEN', PHATI_ESTADO_REVISAO_DIR: estado, HOME: base, ...envExtra },
     });
     assert.equal(r.status, 0);
     const saida = r.stdout.trim();
@@ -49,8 +57,8 @@ const prompt = (cwd, texto, session_id = 'sessao-main') => ({ hook_event_name: '
 const skill = (cwd, nome = 'rotina-revisao-pr', session_id = 'sessao-main') => ({
   hook_event_name: 'PreToolUse', session_id, cwd, tool_name: 'Skill', tool_input: { skill: nome },
 });
-const comment = (cwd, body, session_id = 'sessao-main') => ({
-  hook_event_name: 'PreToolUse', session_id, cwd, tool_name: 'Bash', tool_input: { command: `gh pr comment 12 --body '${body}'` },
+const comment = (cwd, body, session_id = 'sessao-main', pr = 12) => ({
+  hook_event_name: 'PreToolUse', session_id, cwd, tool_name: 'Bash', tool_input: { command: `gh pr comment ${pr} --body '${body}'` },
 });
 const negado = (saida) => saida?.hookSpecificOutput?.permissionDecision === 'deny';
 const permitido = (saida) => saida === null;
@@ -154,37 +162,37 @@ test('infeliz: negação no mesmo prompt que pede vence (fail-closed)', () => {
   });
 });
 
-test('infeliz: pedido com mais de 60 min expira (relógio do arquivo envelhecido)', () => {
+test('feliz: pedido de revisão permanece depois de 48h enquanto a PR está aberta', () => {
   comEstado(({ rodar, cwd, estado }) => {
     rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
-    envelhecer(estado, 61 * 60 * 1000);
-    assert.equal(negado(rodar(skill(cwd))), true);
-    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+    envelhecer(estado, 48 * 60 * 60 * 1000);
+    assert.equal(permitido(rodar(skill(cwd))), true);
+    assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true);
   });
 });
 
-test('feliz: pedido com 59 min ainda vale (dentro do TTL)', () => {
+test('feliz: pedido permanece sem TTL', () => {
   comEstado(({ rodar, cwd, estado }) => {
     rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
-    envelhecer(estado, 59 * 60 * 1000);
+    envelhecer(estado, 48 * 60 * 60 * 1000);
     assert.equal(permitido(rodar(skill(cwd))), true);
   });
 });
 
-test('infeliz: arquivo antigo {pedido:true} sem em vale como expirado', () => {
+test('feliz: estado antigo sem número vincula à PR em uso', () => {
   comEstado(({ rodar, cwd, estado }) => {
     fs.mkdirSync(estado, { recursive: true });
-    fs.writeFileSync(path.join(estado, 'sessao-sessao-main.json'), JSON.stringify({ pedido: true }));
-    assert.equal(negado(rodar(skill(cwd))), true);
+    fs.writeFileSync(path.join(estado, 'sessao-sessao-main.json'), JSON.stringify({ pedido: true, em: Date.now() }));
+    assert.equal(permitido(rodar(skill(cwd))), true);
   });
 });
 
-test('feliz: prompt que pede grava pedido true com em numérico', () => {
+test('feliz: prompt que pede grava PR explícita', () => {
   comEstado(({ rodar, cwd, estado }) => {
     rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
     const dados = JSON.parse(fs.readFileSync(path.join(estado, 'sessao-sessao-main.json'), 'utf8'));
     assert.equal(dados.pedido, true);
-    assert.equal(typeof dados.em, 'number');
+    assert.equal(dados.pr, 12);
   });
 });
 
@@ -386,7 +394,7 @@ test('feliz: caso real do chat "rode o codex e o coderabbit na PR 217" libera sk
   comEstado(({ rodar, cwd }) => {
     rodar(prompt(cwd, 'rode o codex e o coderabbit na PR 217'));
     assert.equal(permitido(rodar(skill(cwd))), true);
-    assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true);
+    assert.equal(permitido(rodar(comment(cwd, '@codex review', 'sessao-main', 217))), true);
   });
 });
 
@@ -428,7 +436,7 @@ test('feliz: resposta "Commit E push. E rode coderabbitai e codex" libera a skil
 test('feliz: resposta "rode o codex e o coderabbit na PR 217" libera', () => {
   comEstado(({ rodar, cwd }) => {
     rodar(respostaPergunta(cwd, respondeu('rode o codex e o coderabbit na PR 217')));
-    assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true);
+    assert.equal(permitido(rodar(comment(cwd, '@codex review', 'sessao-main', 217))), true);
   });
 });
 
@@ -456,13 +464,13 @@ test('feliz: resposta em lista (multiSelect) com um item de pedido libera', () =
   });
 });
 
-test('feliz: resposta com pedido grava pedido true com em numérico e vale no TTL', () => {
+test('feliz: resposta com pedido grava o vínculo da PR', () => {
   comEstado(({ rodar, cwd, estado }) => {
     rodar(respostaPergunta(cwd, respondeu('Rode os revisores')));
     const dados = JSON.parse(fs.readFileSync(path.join(estado, 'sessao-sessao-main.json'), 'utf8'));
     assert.equal(dados.pedido, true);
-    assert.equal(typeof dados.em, 'number');
-    envelhecer(estado, 59 * 60 * 1000);
+    assert.equal(dados.pr, null);
+    envelhecer(estado, 48 * 60 * 60 * 1000);
     assert.equal(permitido(rodar(skill(cwd))), true);
   });
 });
@@ -528,11 +536,11 @@ test('infeliz: resposta vazia, sem tool_response, string ou answers ausente não
   }
 });
 
-test('infeliz: resposta com pedido expira depois de 60 min', () => {
+test('feliz: resposta com pedido mantém validade sem TTL', () => {
   comEstado(({ rodar, cwd, estado }) => {
     rodar(respostaPergunta(cwd, respondeu('Rode os revisores')));
-    envelhecer(estado, 61 * 60 * 1000);
-    assert.equal(negado(rodar(skill(cwd))), true);
+    envelhecer(estado, 48 * 60 * 60 * 1000);
+    assert.equal(permitido(rodar(skill(cwd))), true);
   });
 });
 
@@ -576,7 +584,7 @@ test('infeliz: "rode só o teste com o codex" não grava, no chat nem na respost
 });
 
 test('feliz: regra tolerante, qualquer ordem e com pergunta, no chat e na resposta', () => {
-  const frases = ['pode rodar o coderabbit?', 'o coderabbit, pode rodar?', 'Os revisores, rode agora', 'rode só o coderabbit', 'Rode Só o coderabbitai', 'codex: roda a revisão da PR 12'];
+  const frases = ['Os revisores, rode agora', 'rode só o coderabbit', 'Rode Só o coderabbitai', 'codex: roda a revisão da PR 12'];
   for (const frase of frases) {
     comEstado(({ rodar, cwd }) => {
       rodar(prompt(cwd, frase));
@@ -618,7 +626,8 @@ test('infeliz: codex como executor ou ferramenta de trabalho não grava, no chat
 });
 
 // Greptile (PR 217, 2026-12-26): "executor" não pode anular um pedido de revisão que cita o alvo, nem revogar um pedido válido.
-const { pediuRevisao, negaRevisao } = require(HOOK);
+const { pediuRevisao, negaRevisao, chaveProjeto } = require(HOOK);
+const crypto = require('node:crypto');
 const respostaDoMantenedor = (cwd, texto, session_id = 'sessao-main') => ({
   hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', session_id, cwd, tool_response: respondeu(texto),
 });
@@ -657,6 +666,76 @@ test('infeliz: negação de revisão de PR continua revogando mesmo com executor
   comEstado(({ rodar, cwd }) => {
     rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
     rodar(respostaDoMantenedor(cwd, 'Não rode a rotina de revisão da PR pelo executor'));
+    assert.equal(negado(rodar(skill(cwd))), true);
+  });
+});
+
+
+test('feliz: pedido sem número vincula à primeira PR usada', () => {
+  comEstado(({ rodar, cwd, estado }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR'));
+    assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(estado, 'sessao-sessao-main.json'), 'utf8')).pr, 12);
+  });
+});
+
+test('infeliz: PR fechada ou mergeada invalida o pedido', () => {
+  for (const state of ['CLOSED', 'MERGED']) comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    assert.equal(negado(rodar(skill(cwd), { PHATI_TEST_GH_STATE: state })), true, state);
+  });
+});
+
+test('infeliz: gh falhando bloqueia com mensagem clara', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    const saida = rodar(skill(cwd), { PHATI_TEST_GH_FAIL: '1' });
+    assert.equal(negado(saida), true);
+    assert.match(saida.hookSpecificOutput.permissionDecisionReason, /Não foi possível consultar a PR #12 com gh pr view/);
+  });
+});
+
+test('infeliz: pedido vinculado a PR 12 bloqueia comentário em PR 13', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    const saida = rodar({
+      hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash',
+      tool_input: { command: "gh pr comment 13 --body '@codex review'" },
+    });
+    assert.equal(negado(saida), true);
+    assert.match(saida.hookSpecificOutput.permissionDecisionReason, /PR #12.*PR #13/);
+  });
+});
+
+test('feliz: pedido sem número vincula ao número do comentário', () => {
+  comEstado(({ rodar, cwd, estado }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR'));
+    rodar({
+      hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash',
+      tool_input: { command: "gh pr comment 13 --body '@codex review'" },
+    });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(estado, 'sessao-sessao-main.json'), 'utf8')).pr, 13);
+  });
+});
+
+test('infeliz: estado da sessão revogado vence estado do repositório', () => {
+  comEstado(({ rodar, cwd, estado }) => {
+    const arqProjeto = path.join(estado, `projeto-${crypto.createHash('sha1').update(chaveProjeto(cwd)).digest('hex')}.json`);
+    fs.mkdirSync(estado, { recursive: true });
+    fs.writeFileSync(path.join(estado, 'sessao-sessao-main.json'), JSON.stringify({ pedido: false }));
+    fs.writeFileSync(arqProjeto, JSON.stringify({ pedido: true, pr: 12 }));
+    assert.equal(negado(rodar(skill(cwd))), true);
+  });
+});
+
+test('infeliz: pergunta e citação não autorizam, e revogação cancela', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Você quer rodar a rotina de revisão da PR 12?'));
+    assert.equal(negado(rodar(skill(cwd))), true);
+    rodar(prompt(cwd, '“Rode a rotina de revisão da PR 12”'));
+    assert.equal(negado(rodar(skill(cwd))), true);
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    rodar(prompt(cwd, 'Não peça revisão de PR'));
     assert.equal(negado(rodar(skill(cwd))), true);
   });
 });

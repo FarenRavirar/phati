@@ -1,0 +1,39 @@
+{
+  "modelos": [
+    {
+      "origem": "harness/opencode-deepseek/opencode.json",
+      "destino": "__PHATI_HOME__/.config/phati-opencode-deepseek/opencode.json",
+      "tipo": "json"
+    },
+    {
+      "origem": "harness/opencode-deepseek/opencode-deploy.json",
+      "destino": "__PHATI_HOME__/.config/phati-opencode-deepseek/opencode-deploy.json",
+      "tipo": "json"
+    },
+    {
+      "origem": "harness/opencode-deepseek/plugin-gates.js",
+      "destino": "__PHATI_HOME__/.config/phati-opencode-deepseek/plugin-gates.js",
+      "tipo": "texto"
+    },
+    {
+      "origem": "harness/opencode-luna/opencode.json",
+      "destino": "__PHATI_HOME__/.config/phati-opencode-luna/opencode.json",
+      "tipo": "json"
+    },
+    {
+      "origem": "harness/opencode-gemini/opencode.json",
+      "destino": "__PHATI_HOME__/.config/phati-opencode-gemini/opencode.json",
+      "tipo": "json"
+    },
+    {
+      "origem": "harness/codex/config.toml",
+      "destino": "__PHATI_HOME__/.codex/config.toml",
+      "tipo": "toml-mcp"
+    },
+    {
+      "origem": "scripts/codex-hooks.json",
+      "destino": "__PHATI_HOME__/.codex/hooks.json",
+      "tipo": "hooks"
+    }
+  ]
+}

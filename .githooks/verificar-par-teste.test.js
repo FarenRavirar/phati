@@ -548,3 +548,21 @@ test('web/: .ts de src sem .test.ts irmão reprova (vitest)', () => {
   const achados = verificar({ caminhos: ['web/src/lib/mapa.ts'], rastreados: ['web/src/lib/mapa.ts'] });
   assert.deepEqual(achados, [{ arquivo: 'web/src/lib/mapa.ts', par: 'web/src/lib/mapa.test.ts' }]);
 });
+
+test('.opencode/plugins/<nome>.js exige o par em .opencode/tests/<nome>.test.js, não ao lado', () => {
+  assert.equal(parEsperado('.opencode/plugins/phati-gates.js'), '.opencode/tests/phati-gates.test.js');
+  assert.equal(parEsperado('.opencode/plugins/outro.js'), '.opencode/tests/outro.test.js');
+  assert.equal(parEsperado('.opencode/plugins/sub/x.js'), '.opencode/plugins/sub/x.test.js');
+  const sem = verificar({ caminhos: ['.opencode/plugins/phati-gates.js'], rastreados: ['.opencode/plugins/phati-gates.js'] });
+  assert.deepEqual(sem, [{ arquivo: '.opencode/plugins/phati-gates.js', par: '.opencode/tests/phati-gates.test.js' }]);
+  const aoLado = verificar({
+    caminhos: ['.opencode/plugins/phati-gates.js'],
+    rastreados: ['.opencode/plugins/phati-gates.js', '.opencode/plugins/phati-gates.test.js'],
+  });
+  assert.deepEqual(aoLado, [{ arquivo: '.opencode/plugins/phati-gates.js', par: '.opencode/tests/phati-gates.test.js' }]);
+  const com = verificar({
+    caminhos: ['.opencode/plugins/phati-gates.js'],
+    rastreados: ['.opencode/plugins/phati-gates.js', '.opencode/tests/phati-gates.test.js'],
+  });
+  assert.deepEqual(com, []);
+});

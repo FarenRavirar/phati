@@ -23,6 +23,7 @@ const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { coletar, raizDoAlvo } = require(path.join(__dirname, 'branch-gate.js'));
 const { verificar } = require(path.join(__dirname, '..', '..', 'scripts', 'revisao-pre-commit.js'));
+const executorPadrao = require('./executor-padrao-gate.js');
 
 const DICA = 'Acione o agente revisor-pre-commit (.claude/agents/revisor-pre-commit.md): ele roda as skills do skills-lock.json sobre o diff staged e termina com a linha `bloqueantes: 0` quando não há achado bloqueante; o hook SubagentStop grava o marcador. Depois tente o commit de novo, sem mudar o stage.';
 
@@ -30,7 +31,9 @@ function negar(motivo) {
   return { motivo };
 }
 
-function decidir(comando, cwd) {
+// Decisão do mantenedor: com PHATI_EXECUTOR_ATIVO=1 (rodando dentro do executor) a escolha
+// do executor não se aplica; só essa checagem é dispensada, o marcador de revisão continua obrigatório.
+function decidir(comando, cwd, sessionId, executorAtivo = process.env.PHATI_EXECUTOR_ATIVO === '1') {
   // --amend fica com os gates que já o negam (autorizacao-gate e deny de settings).
   if (/--amend/.test(comando)) return null;
   const { achados } = coletar(comando, cwd || process.cwd());
@@ -41,7 +44,14 @@ function decidir(comando, cwd) {
     if (!top) continue;
     // Repositório sem skills-lock.json (ex.: phati-specs) não tem revisão pré-commit: não se aplica.
     if (!fs.existsSync(path.join(top, 'skills-lock.json'))) continue;
-    const r = verificar(top);
+    let escolha = null;
+    if (!executorAtivo) {
+      escolha = executorPadrao.sessaoValida(sessionId)
+        ? executorPadrao.lerEstado(executorPadrao.caminhoEstado(process.env.HOME || require('node:os').homedir(), sessionId))
+        : { invalido: true, padrao: null };
+      if (escolha.invalido || !escolha.padrao) return negar('escolha do executor ausente ou inválida; escolha o executor');
+    }
+    const r = verificar(top, escolha);
     if (!r.ok) return negar(`${r.motivo}. ${DICA}`);
   }
   return null;
@@ -58,7 +68,7 @@ if (require.main === module) {
     const comando = payload?.tool_input?.command ?? '';
     if (!comando) process.exit(0);
 
-    const veredito = decidir(comando, payload.cwd);
+    const veredito = decidir(comando, payload.cwd, payload.session_id);
     if (veredito) {
       console.log(JSON.stringify({
         hookSpecificOutput: {

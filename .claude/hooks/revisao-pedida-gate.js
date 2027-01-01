@@ -28,6 +28,7 @@ const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { ehFalaDoMantenedor, semAcento } = require(path.join(__dirname, 'executor-padrao-gate.js'));
 const { percorrer } = require(path.join(__dirname, 'shell-analise.js'));
+const { spawnSync } = require('node:child_process');
 
 const SKILL_ALVO = 'rotina-revisao-pr';
 const MOTIVO = '[revisao-pedida-gate] regra do mantenedor 2026-12-14: a rotina de revisão (skill rotina-revisao-pr, @codex review, @coderabbitai full review) só roda quando o mantenedor pede no prompt do chat.';
@@ -42,11 +43,11 @@ const ALVO_PEDIDO = /codex|coderabbit\w*|revisores|\bbots\b|rotina de revisao|re
 const FORA_DO_PEDIDO = /\b(fallback|executor|executores|wrapper|padrao)\b/;
 const TESTE_COM_CODEX = /\bteste\w*\s+com\s+o\s+codex\b/;
 const ALVO_EXPLICITO = /coderabbit\w*|revisores|\bbots\b|rotina de revisao|revisao\s+(?:de|da|do)\s+pr\b|rotina-revisao-pr/;
-const NEGACAO = /\b(nao|nunca|jamais|sem|pare|parar|bloque\w*|hook|evit\w*|proib\w*|errad[oa]\w*)\b/;
+const NEGACAO = /\b(nao|nunca|jamais|sem|pare|parar|peca|cancele|bloque\w*|hook|evit\w*|proib\w*|errad[oa]\w*)\b/;
 // Alvo de revisão para a negação explícita que revoga o pedido.
 const ALVO_REVISAO = /revis\w*|rotina-revisao-pr|codex|coderabbit|\bbots\b/;
-// Pedido vale esta janela após o prompt do mantenedor que o deu; depois disso nega (fail-closed).
-const PEDIDO_TTL_MS = 60 * 60 * 1000;
+// Pedido de revisão não expira por tempo; vale até revogação ou fechamento explícito da PR.
+const PEDIDO_TTL_MS = Infinity; // Compatibilidade de export; pedido agora depende do estado da PR.
 const PRE_COMMIT = /pre-?commit/;
 const RESPOSTA_CURTA = /^(sim|continue|continua|ok|isso|segue|pode seguir)[.!]?$/;
 const MENCAO_BOT = /@(?:codex|coderabbitai)\b/i;
@@ -66,8 +67,50 @@ function pedeFrase(t) {
 function pediuRevisao(texto) {
   return semAcento(texto).toLowerCase().split(/(?<=[.!?\n])/).some((frase) => {
     const t = frase.trim();
-    return t !== '' && pedeFrase(t);
+    return t !== '' && !t.endsWith('?') && !/[\"'`“”‘’]/.test(t) && pedeFrase(t);
   });
+}
+
+function numeroPR(texto) {
+  const m = semAcento(texto).match(/\bpr\s*#?\s*(\d+)\b/i);
+  return m ? Number(m[1]) : null;
+}
+
+// PR alvo de `gh pr comment ...` (número posicional ou URL /pull/N), pulando valores de flags.
+function numeroPRComando(cmd) {
+  let numero = null;
+  const COM_VALOR = new Set(['--body', '-b', '--body-file', '-F', '--repo', '-R', '--editor', '-e']);
+  try {
+    percorrer(cmd, [null], (c) => {
+      if (numero !== null || c.nome !== 'gh') return;
+      const v = c.palavras.map((p) => p.v);
+      const i = v.indexOf('pr');
+      if (i < 0 || v[i + 1] !== 'comment') return;
+      for (let k = i + 2; k < v.length; k++) {
+        const t = v[k];
+        if (COM_VALOR.has(t)) { k++; continue; }
+        if (t.startsWith('-')) continue;
+        if (/^\d+$/.test(t)) { numero = Number(t); return; }
+        const m = t.match(/\/pull\/(\d+)(?:$|[?#])/);
+        if (m) { numero = Number(m[1]); return; }
+      }
+    });
+  } catch {
+    const m = semAcento(cmd).match(/\bgh\s+pr\s+comment\s+(\d+)\b/);
+    return m ? Number(m[1]) : null;
+  }
+  return numero;
+}
+
+function consultarPR(numero) {
+  const args = ['pr', 'view', ...(numero ? [String(numero)] : []), '--json', 'state,number'];
+  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 10000 });
+  if (r.error || r.status !== 0) return { erro: `Não foi possível consultar a PR${numero ? ` #${numero}` : ''} com gh pr view; revisão bloqueada (${r.error?.message || `rc ${r.status}`}).` };
+  try {
+    const d = JSON.parse(r.stdout);
+    if (!['OPEN', 'CLOSED', 'MERGED'].includes(d.state) || !Number.isInteger(d.number)) throw new Error('resposta inválida');
+    return { numero: d.number, state: d.state };
+  } catch { return { erro: 'Resposta inválida de gh pr view; revisão bloqueada.' }; }
 }
 
 // Frase de negação explícita da revisão (não pergunta, não pré-commit): revoga o pedido anterior.
@@ -148,20 +191,18 @@ function ler(arquivo) {
 }
 
 // Pedido true só vale com `em` numérico dentro do TTL; arquivo antigo sem `em` já está expirado.
-function pedidoValido(dados, agora = Date.now()) {
-  if (dados.pedido !== true || typeof dados.em !== 'number') return false;
-  const idade = agora - dados.em;
-  return idade >= 0 && idade < PEDIDO_TTL_MS;
+function pedidoValido(dados) {
+  return dados.pedido === true && (dados.pr == null || Number.isInteger(dados.pr));
 }
 
-function revisaoPedida(entrada, home, agora = Date.now()) {
+function revisaoPedida(entrada, home) {
   if (sessaoValida(entrada.session_id)) {
     const s = ler(arquivoSessao(home, entrada.session_id));
-    if (s !== null) return pedidoValido(s, agora);
+    if (s !== null) return pedidoValido(s);
   }
   if (typeof entrada.cwd === 'string' && entrada.cwd) {
     const p = ler(arquivoProjeto(home, entrada.cwd));
-    if (p !== null) return pedidoValido(p, agora);
+    if (p !== null) return pedidoValido(p);
   }
   return false;
 }
@@ -198,7 +239,7 @@ function ehAcaoDeRevisao(entrada) {
   return false;
 }
 
-// Prompt neutro não toca no estado: o pedido persiste até o TTL ou até negação explícita.
+// Prompt neutro não toca no estado: o pedido persiste até revogação ou fechamento da PR.
 // Negação vence pedido no mesmo prompt (fail-closed).
 function processarPrompt(entrada, home, agora = Date.now()) {
   if (!entrada || typeof entrada.prompt !== 'string') return;
@@ -207,7 +248,7 @@ function processarPrompt(entrada, home, agora = Date.now()) {
   if (RESPOSTA_CURTA.test(semAcento(entrada.prompt).toLowerCase().trim())) return;
   let estado;
   if (negaRevisao(entrada.prompt)) estado = { pedido: false };
-  else if (pediuRevisao(entrada.prompt)) estado = { pedido: true, em: agora };
+  else if (pediuRevisao(entrada.prompt)) estado = { pedido: true, pr: numeroPR(entrada.prompt) };
   else return;
   gravarEstado(entrada, home, estado);
 }
@@ -234,15 +275,31 @@ function processarRespostaPergunta(entrada, home, agora = Date.now()) {
   const juntos = textos.join('\n');
   let estado;
   if (negaRevisao(juntos)) estado = { pedido: false };
-  else if (pediuRevisao(juntos)) estado = { pedido: true, em: agora };
+  else if (pediuRevisao(juntos)) estado = { pedido: true, pr: numeroPR(juntos) };
   else return;
   gravarEstado(entrada, home, estado);
 }
 
 function decidir(entrada, home = os.homedir()) {
   if (!ehAcaoDeRevisao(entrada)) return null;
-  if (revisaoPedida(entrada, home)) return null;
-  return { motivo: MOTIVO };
+  const estado = sessaoValida(entrada.session_id) ? ler(arquivoSessao(home, entrada.session_id)) : null;
+  const repo = typeof entrada.cwd === 'string' && entrada.cwd ? ler(arquivoProjeto(home, entrada.cwd)) : null;
+  const pedido = estado !== null
+    ? (pedidoValido(estado) ? estado : null)
+    : (repo !== null && pedidoValido(repo) ? repo : null);
+  if (!pedido) return { motivo: MOTIVO };
+  const alvoComando = entrada.tool_name === 'Bash'
+    ? numeroPRComando(entrada.tool_input && typeof entrada.tool_input.command === 'string' ? entrada.tool_input.command : '')
+    : null;
+  const consulta = consultarPR(pedido.pr || alvoComando);
+  if (consulta.erro) return { motivo: `[revisao-pedida-gate] ${consulta.erro}` };
+  if (consulta.state !== 'OPEN') return { motivo: `[revisao-pedida-gate] PR #${consulta.numero} está ${consulta.state}; pedido invalidado.` };
+  if (!pedido.pr) {
+    const vinculado = { ...pedido, pr: consulta.numero };
+    gravarEstado(entrada, home, vinculado);
+  }
+  if (alvoComando && alvoComando !== consulta.numero) return { motivo: `[revisao-pedida-gate] pedido vinculado à PR #${consulta.numero}; ação em PR #${alvoComando} bloqueada.` };
+  return null;
 }
 
 module.exports = { pediuRevisao, negaRevisao, pedidoValido, PEDIDO_TTL_MS, ehAcaoDeRevisao, revisaoPedida, decidir, chaveProjeto, processarPrompt, processarRespostaPergunta };

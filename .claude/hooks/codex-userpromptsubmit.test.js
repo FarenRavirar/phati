@@ -10,6 +10,7 @@ const { test } = require('node:test');
 
 const RAIZ = path.join(__dirname, '..', '..');
 const ADAPTADOR = path.join(__dirname, 'codex-userpromptsubmit.js');
+const HARNESS = require('./harness-executor-gate.js');
 const PRETOOL = path.join(__dirname, 'codex-pretooluse.js');
 const ID = 'codex-hook-sessao-1';
 
@@ -73,30 +74,31 @@ function motivoPreTool(resultado) {
   return json.hookSpecificOutput?.permissionDecisionReason || '';
 }
 
-test('regressão ponta a ponta: sem UserPromptSubmit nega; depois autoriza Codex', () => {
+test('regressão ponta a ponta: wrapper Codex continua negado após escolher Luna', () => {
   const home = homeTemp();
   try {
     const antes = preTool(home);
     assert.equal(antes.status, 0);
     assert.equal(JSON.parse(antes.stdout).hookSpecificOutput.permissionDecision, 'deny');
-    assert.match(motivoPreTool(antes), /autorização nominal de fallback/);
+    assert.match(motivoPreTool(antes), /executor desta sessão ainda não foi escolhido/);
 
-    const negativo = rodar(ADAPTADOR, payload({ prompt: 'não autorizo fallback luna' }), home);
-    assert.equal(negativo.status, 0, negativo.stderr);
-    const aindaNegado = preTool(home);
-    assert.equal(JSON.parse(aindaNegado.stdout).hookSpecificOutput.permissionDecision, 'deny');
-
-    const prompt = rodar(ADAPTADOR, payload(), home);
-    assert.equal(prompt.status, 0, prompt.stderr);
-    assert.equal(prompt.stdout, '');
+    HARNESS.run({
+      hook_event_name: 'PostToolUse',
+      session_id: ID,
+      tool_name: 'AskUserQuestion',
+      tool_input: { questions: [{ question: HARNESS.Q }] },
+      tool_response: { answers: { [HARNESS.Q]: 'Luna' } },
+    }, home);
 
     const depois = preTool(home);
     assert.equal(depois.status, 0);
-    assert.equal(JSON.parse(depois.stdout).hookSpecificOutput.hookEventName, 'PreToolUse');
-    assert.equal(JSON.parse(depois.stdout).hookSpecificOutput.permissionDecision, undefined);
+    assert.equal(JSON.parse(depois.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    // Orquestrador externo não recebe a marca de executor: o wrapper direto é barrado
+    // pelo delegar-executor-gate (só o executor com PHATI_EXECUTOR_ATIVO=1 é marcado).
+    assert.match(motivoPreTool(depois), /delegar-executor-gate/);
     const outraSessao = preTool(home, 'codex-hook-outra-sessao');
     assert.equal(JSON.parse(outraSessao.stdout).hookSpecificOutput.permissionDecision, 'deny');
-    assert.equal(fs.readdirSync(path.join(home, '.claude', 'state', 'executor-padrao')).length, 1);
+    assert.equal(fs.readdirSync(path.join(home, '.claude', 'state', 'harness-executor')).length, 1);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -159,12 +161,12 @@ function problemasDeConfiguracao(fonte) {
     ? grupos.UserPromptSubmit[0]?.hooks?.[0]?.command : undefined;
   const preTool = grupos && Array.isArray(grupos.PreToolUse)
     ? grupos.PreToolUse[0]?.hooks?.[0]?.command : undefined;
-  if (typeof userPrompt !== 'string' || !/^node \/\S+\/\.claude\/hooks\/codex-userpromptsubmit\.js$/.test(userPrompt)) {
+  if (typeof userPrompt !== 'string' || !/^node (?:\/\S+|__PHATI_RAIZ__)\/\.claude\/hooks\/codex-userpromptsubmit\.js$/.test(userPrompt)) {
     problemas.push('UserPromptSubmit sem comando fixo do codex-userpromptsubmit.js');
   } else if (/git rev-parse|show-toplevel/.test(userPrompt)) {
     problemas.push('UserPromptSubmit resolve checkout ativo');
   }
-  if (typeof preTool !== 'string' || !/^node \/\S+\/\.claude\/hooks\/codex-pretooluse\.js$/.test(preTool)) {
+  if (typeof preTool !== 'string' || !/^node (?:\/\S+|__PHATI_RAIZ__)\/\.claude\/hooks\/codex-pretooluse\.js$/.test(preTool)) {
     problemas.push('PreToolUse sem comando fixo do codex-pretooluse.js');
   } else if (/git rev-parse|show-toplevel/.test(preTool)) {
     problemas.push('PreToolUse resolve checkout ativo');

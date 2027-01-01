@@ -1,0 +1,38 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "share": "disabled",
+  "autoupdate": false,
+  "enabled_providers": [
+    "google"
+  ],
+  "disabled_providers": [],
+  "model": "google/gemini-3.5-flash-lite",
+  "small_model": "google/gemini-3.5-flash-lite",
+  "agent": {
+    "title": {
+      "disable": true
+    },
+    "compaction": {
+      "disable": true
+    },
+    "build": {
+      "steps": 300
+    }
+  },
+  "experimental": {
+    "openTelemetry": false,
+    "full_codemode": true
+  },
+  "permissions": [
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "execute",
+      "resource": "*",
+      "effect": "deny"
+    }
+  ]
+}

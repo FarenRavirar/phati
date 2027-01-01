@@ -51,6 +51,11 @@ function parEsperado(caminho) {
   // Só `terceiros/maplibre/`: biblioteca nova em outra pasta precisa do próprio par ou do próprio teste de hash.
   if (/^servidor\/projeto\/static\/projeto\/terceiros\/(maplibre|pmtiles)\//.test(c)) return null;
   if (PASTAS_TERCEIROS_PSTACK.some((pasta) => c.startsWith(pasta))) return null;
+  // Plugin do OpenCode: o OpenCode carrega qualquer `.js` de `.opencode/plugins/` como plugin, então o teste
+  // não pode ficar ao lado. A exigência de teste permanece; o par vai em `.opencode/tests/<nome>.test.js`.
+  if (/^\.opencode\/plugins\/[^/]+\.js$/.test(c) && !/\.test\.js$/.test(nome)) {
+    return c.replace(/^\.opencode\/plugins\/(.+)\.js$/, '.opencode/tests/$1.test.js');
+  }
   // Front SvelteKit (web/, T5.9.13): componente `.svelte` tem o par `<nome>.test.ts` ao lado (vitest); `.ts` cai na regra de JS abaixo.
   // Spec do Playwright em web/tests/ é o próprio teste.
   if (/^web\/.+\.svelte$/.test(c)) return c.replace(/\.svelte$/, '.test.ts');

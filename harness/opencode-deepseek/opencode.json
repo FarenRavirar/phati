@@ -1,0 +1,53 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "share": "disabled",
+  "autoupdate": false,
+  "enabled_providers": [
+    "deepseek"
+  ],
+  "disabled_providers": [],
+  "model": "deepseek/deepseek-flash",
+  "small_model": "deepseek/deepseek-flash",
+  "agent": {
+    "title": {
+      "disable": true
+    },
+    "compaction": {
+      "disable": true
+    },
+    "build": {
+      "steps": 300
+    }
+  },
+  "provider": {
+    "deepseek": {
+      "npm": "@ai-sdk/anthropic",
+      "api": "https://api.deepseek.com/anthropic/v1",
+      "models": {
+        "deepseek-flash": {
+          "name": "DeepSeek Flash",
+          "limit": {
+            "context": 1000000,
+            "output": 384000
+          }
+        }
+      }
+    }
+  },
+  "experimental": {
+    "openTelemetry": false,
+    "full_codemode": true
+  },
+  "permissions": [
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "execute",
+      "resource": "*",
+      "effect": "deny"
+    }
+  ]
+}

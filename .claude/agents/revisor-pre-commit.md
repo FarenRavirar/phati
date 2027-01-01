@@ -1,6 +1,7 @@
 ---
 name: revisor-pre-commit
 description: Revisor obrigatório antes dos testes e do commit do phati. Roda as skills do skills-lock.json (sempre differential-review, insecure-defaults, sharp-edges, karpathy-guidelines e security-audit; claude-api só quando o código do stage toca a API ou o SDK Anthropic) sobre o diff staged, sem config de agente, e registra o marcador de revisão só com zero achado bloqueante.
+model: haiku
 tools: Read, Grep, Glob, Bash
 ---
 

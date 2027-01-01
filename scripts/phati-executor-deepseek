@@ -31,12 +31,13 @@ HORARIO_DEEPSEEK="$REPO_PHATI/.claude/hooks/deepseek-horario.js"
 SKIP_SYSTEMD="${PHATI_SKIP_SYSTEMD_RUN:-1}"
 INICIO="$(date +%s)"
 TEMP_DIR=''
+REGISTRO_EXEC=''
 CODIGO_SAIDA=0
 SAIDA_FINAL=0
 STATUS='entrada_invalida'
 MOTIVO=''
 
-limpar() { [[ -z "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"; }
+limpar() { [[ -z "$REGISTRO_EXEC" ]] || rm -f -- "$REGISTRO_EXEC"; [[ -z "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"; }
 trap limpar EXIT
 
 resultado() {
@@ -143,6 +144,7 @@ conferir_pico() {
 }
 
 PICO_APROVADO=0
+REVISOR=0
 APROVADOS=()
 while true; do
   case "${1:-}" in
@@ -156,6 +158,10 @@ while true; do
       [[ -n "${2:-}" ]] || falhar 2 entrada_invalida aprovado_ausente
       APROVADOS+=("$2")
       shift 2
+      ;;
+    --revisor)
+      REVISOR=1
+      shift
       ;;
     --pico-aprovado)
       PICO_APROVADO=1
@@ -175,6 +181,28 @@ else
   falhar 2 entrada_invalida argumentos_invalidos
 fi
 [[ -n "$prompt" && ${#prompt} -le 20000 ]] || falhar 2 entrada_invalida tarefa_invalida
+alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
+[[ -d "$alvo" ]] || falhar 2 entrada_invalida diretorio_invalido
+if (( REVISOR )); then
+  PHATI_SESSION_ID="${PHATI_SESSION_ID:-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}}"
+  [[ -n "${PHATI_SESSION_ID:-}" ]] || falhar 2 entrada_invalida 'escolha o executor: sessão ausente'
+  export PHATI_SESSION_ID
+  PHATI_EXECUTOR_ESCOLHIDO="$PERFIL_EXEC"; export PHATI_EXECUTOR_ESCOLHIDO
+  PRE_REVISAO="$(node - "$REPO_PHATI" "$PHATI_SESSION_ID" "$alvo" "$HOME" <<'NODE'
+const path=require('node:path'); const root=process.argv[2];
+const gate=require(path.join(root,'.claude/hooks/executor-padrao-gate.js'));
+const estado=gate.lerEstado(gate.caminhoEstado(process.argv[5],process.argv[3]));
+if(estado.invalido || estado.padrao!==process.env.PHATI_EXECUTOR_ESCOLHIDO) process.exit(2);
+const rev=require(path.join(root,'scripts/revisao-pre-commit.js')); const r=rev.raizRepo(process.argv[4]);
+if(!r) process.exit(3);
+const fora=rev.mudancaForaDoStage(r), hash=rev.hashStaged(r);
+if(fora.erro || fora.existe || hash.erro) process.exit(3);
+process.stdout.write(JSON.stringify({hash:hash.hash,skills:rev.skillsObrigatorias(r)}));
+NODE
+)" || falhar 2 entrada_invalida 'escolha o executor ou stage inválido'
+  [[ -r "$REPO_PHATI/.claude/agents/revisor-pre-commit.md" ]] || falhar 3 indisponivel agente_revisor_ausente
+  prompt="$(cat -- "$REPO_PHATI/.claude/agents/revisor-pre-commit.md")"$'\n\n'"Revise o stage de $alvo sem editar. Termine com bloqueantes: N."
+fi
 if [[ "$PERFIL_EXEC" == luna ]]; then
   AUTH="${PHATI_LUNA_AUTH_ARQUIVO:-$AUTH}"
   PERFIL="${PHATI_LUNA_PERFIL:-}"
@@ -186,11 +214,10 @@ if [[ "$PERFIL_EXEC" == deepseek && -z "$PERFIL" ]]; then
 fi
 [[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
 [[ -f "$PERFIL" && ! -L "$PERFIL" ]] || falhar 3 indisponivel perfil_ausente
+# Plugin de gates: o canônico configurado é sempre exigido e copiado para o config temporário.
 [[ -f "$PLUGIN" && ! -L "$PLUGIN" ]] || falhar 3 indisponivel plugin_ausente
 [[ -f "$AUTH"&& ! -L "$AUTH" && "$(stat -c '%a' "$AUTH")" == 600 ]] || falhar 4 auth autenticacao_invalida
 
-alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
-[[ -d "$alvo" ]] || falhar 2 entrada_invalida diretorio_invalido
 if (( deploy )); then
   [[ "$alvo" == "$REPO_PHATI" ]] || falhar 2 entrada_invalida diretorio_deploy_invalido
   PERFIL="${PHATI_DEEPSEEK_PERFIL_DEPLOY:-}"
@@ -206,6 +233,14 @@ encerrar_execucao() {
   kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
   sleep 1
   kill -KILL -- "-$pid" 2>/dev/null || true
+}
+
+registrar_execucao() {
+  local pid="$1" starttime
+  mkdir -p -- "${PHATI_EXEC_DIR:-$HOME/.cache/phati-exec}"
+  REGISTRO_EXEC="${PHATI_EXEC_DIR:-$HOME/.cache/phati-exec}/$pid.json"
+  starttime="$(awk '{ sub(/^.*\) /, ""); print $20 }' "/proc/$pid/stat")"
+  printf '{"pgid":%s,"starttime":%s,"dir":"%s"}\n' "$pid" "$starttime" "$alvo" >"$REGISTRO_EXEC"
 }
 
 # Vigia até o processo sair. Cada byte novo em stdout ou stderr zera o prazo; parado por PRAZO_SEM_SAIDA s é cortado.
@@ -230,7 +265,8 @@ TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phati-executor-deepseek.XXXXXX")"
 chmod 700 -- "$TEMP_DIR"
 JSON_FILE="$TEMP_DIR/opencode.jsonl"; STDERR_FILE="$TEMP_DIR/stderr"
 mkdir -p -- "$TEMP_DIR/home" "$TEMP_DIR/config/opencode" "$TEMP_DIR/data/opencode" "$TEMP_DIR/cache" "$TEMP_DIR/state"
-cp -- "$PERFIL" "$TEMP_DIR/config/opencode/opencode.json"; mkdir -p -- "$TEMP_DIR/config/opencode/plugins"; cp -- "$PLUGIN" "$TEMP_DIR/config/opencode/plugins/"
+cp -- "$PERFIL" "$TEMP_DIR/config/opencode/opencode.json"; mkdir -p -- "$TEMP_DIR/config/opencode/plugins"
+cp -- "$PLUGIN" "$TEMP_DIR/config/opencode/plugins/"
 extras=(); envs=()
 if (( deploy )); then
   GH_CFG="${PHATI_GH_CONFIG_DIR:-$HOME/.config/gh}"
@@ -248,7 +284,7 @@ fi
 # --standalone: sem ele o opencode usa o serviço em segundo plano, com o config global, e não carrega o plugin de gates (medido: opencode run --help, v2.6.4).
 # Preâmbulo fixo: o executor (Luna) lê CLAUDE.md/AGENTS.md, acha que deve delegar e recusa ou chama o próprio wrapper.
 # Medido em 2026-12-29: o pedido do mantenedor é aplicar o preâmbulo aqui, de fora do executor, a cada chamada.
-PREAMBULO_EXECUTOR="Você é o executor final. As regras de delegar, pesquisar e perguntar valem só para a sessão principal: não chame wrapper, skill nem subagent; execute direto com bash, read e edit."
+PREAMBULO_EXECUTOR="Você é o executor final. As regras de delegar, pesquisar e perguntar valem só para a sessão principal: não chame wrapper, skill nem subagent; execute direto com bash, read e edit. Nomeie contêiner temporário com prefixo phati-tmp-."
 if (( ${#APROVADOS[@]} > 0 )); then
   PREAMBULO_EXECUTOR+=$'\n\n'"Comandos já autorizados pelo mantenedor, rode um por chamada, exatamente como escritos, sem pedir aprovação:"
   for comando_aprovado in "${APROVADOS[@]}"; do PREAMBULO_EXECUTOR+=$'\n'"$comando_aprovado"; done
@@ -260,8 +296,9 @@ cd -- "$alvo"
 : >"$JSON_FILE"; : >"$STDERR_FILE"
 export PHATI_APROVADOS="$(IFS=$'\n'; echo "${APROVADOS[*]}")"
 if [[ "$SKIP_SYSTEMD" == 1 ]]; then
-  set +e; XDG_CONFIG_HOME="$TEMP_DIR/config" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_EXECUTOR_ATIVO=1 GH_CONFIG_DIR="${PHATI_GH_CONFIG_DIR:-$HOME/.config/gh}" GIT_TERMINAL_PROMPT=0 setsid "${comando[@]}" </dev/null >"$JSON_FILE" 2>"$STDERR_FILE" &
+  set +e; XDG_CONFIG_HOME="$TEMP_DIR/config" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_EXECUTOR_ATIVO=1 PHATI_SESSION_ID="${PHATI_SESSION_ID:-}" PHATI_EXECUTOR_ESCOLHIDO="$PERFIL_EXEC" GH_CONFIG_DIR="${PHATI_GH_CONFIG_DIR:-$HOME/.config/gh}" GIT_TERMINAL_PROMPT=0 setsid "${comando[@]}" </dev/null >"$JSON_FILE" 2>"$STDERR_FILE" &
   PID_EXEC=$!
+  registrar_execucao "$PID_EXEC"
   vigiar_saida "$PID_EXEC"
   wait "$PID_EXEC"; CODIGO_SAIDA="$?"; set -e
 else
@@ -279,11 +316,12 @@ else
     "--property=InaccessiblePaths=-$HOME/.ssh -$HOME/.codex -/run/docker.sock -/var/run/docker -/run/containerd -/run/lxd-installer.socket -/run/snapd.socket -/run/snapd-socket -/run/user/$(id -u)" \
     "--property=WorkingDirectory=$alvo" -- /usr/bin/env -i \
     "HOME=$TEMP_DIR/home" "XDG_DATA_HOME=$TEMP_DIR/data" "XDG_CACHE_HOME=$TEMP_DIR/cache" \
-    "XDG_CONFIG_HOME=$TEMP_DIR/config" "XDG_STATE_HOME=$TEMP_DIR/state" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_APROVADOS="$PHATI_APROVADOS" PHATI_EXECUTOR_ATIVO=1 \
+    "XDG_CONFIG_HOME=$TEMP_DIR/config" "XDG_STATE_HOME=$TEMP_DIR/state" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_APROVADOS="$PHATI_APROVADOS" PHATI_EXECUTOR_ATIVO=1 PHATI_SESSION_ID="${PHATI_SESSION_ID:-}" PHATI_EXECUTOR_ESCOLHIDO="$PERFIL_EXEC" \
     OPENCODE_DISABLE_AUTOUPDATE=1 PATH=/usr/local/bin:/usr/bin:/bin "${envs[@]}" \
     "${comando[@]}" \
     </dev/null >"$JSON_FILE" 2>"$STDERR_FILE" &
   PID_EXEC=$!
+  registrar_execucao "$PID_EXEC"
   vigiar_saida "$PID_EXEC"
   wait "$PID_EXEC"; CODIGO_SAIDA="$?"; set -e
 fi
@@ -303,6 +341,23 @@ for (const linha of fs.readFileSync(input, 'utf8').split(/\r?\n/)) {
 fs.writeFileSync(output + '.text', texto); fs.writeFileSync(output + '.error', erros.join('\n'));
 NODE
 cat -- "$PARSED.text"
+if (( REVISOR )); then
+  [[ "$CODIGO_SAIDA" -eq 0 ]] || falhar 1 falha revisao_executor_falhou
+  BLOQUEANTES="$(grep -Eo 'bloqueantes: [0-9]+' "$PARSED.text" | tail -n 1 | awk '{print $2}' || true)"
+  [[ "$BLOQUEANTES" =~ ^[0-9]+$ ]] || falhar 1 falha 'relatório sem linha bloqueantes: N'
+  [[ "$BLOQUEANTES" == 0 ]] || falhar 1 falha "revisão encontrou bloqueantes: $BLOQUEANTES"
+  node - "$REPO_PHATI" "$PERFIL_EXEC" "$MODELO" "$PRE_REVISAO" "$alvo" <<'NODE' || falhar 1 falha stage_mudou_durante_revisao
+const path=require('node:path'); const rev=require(path.join(process.argv[2],'scripts/revisao-pre-commit.js'));
+const root=rev.raizRepo(process.argv[6]), before=JSON.parse(process.argv[5]);
+if(!root) process.exit(1);
+const fora=rev.mudancaForaDoStage(root), now=rev.hashStaged(root);
+if(fora.erro || fora.existe || now.erro || now.hash!==before.hash) process.exit(1);
+const r=rev.registrar(root,{skills:before.skills,bloqueantes:0,executor:process.argv[3],modelo:process.argv[4]});
+if(!r.ok){console.error(r.motivo);process.exit(1)}
+console.log(`marcador registrado: ${r.hash}`);
+NODE
+  STATUS='concluido'; SAIDA_FINAL=0; resultado
+fi
 PENDENTE="$(grep -m1 'APROVACAO_PENDENTE:' "$PARSED.text" "$PARSED.error" "$STDERR_FILE" 2>/dev/null || true)"
 if [[ -n "$PENDENTE" ]]; then
   printf 'aprovacao_pendente: %s\n' "${PENDENTE#*: }"
