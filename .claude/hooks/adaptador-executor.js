@@ -151,7 +151,8 @@ function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor, aprovados } 
   // `marcaExecutor: false` tem de ausentar a marca, não apenas deixar de acrescentá-la:
   // o ambiente herdado pode trazê-la (gateway do Hermes fixo desde o start). Na mesma linha,
   // o Bot B só recebe a marca própria quando não é o executor.
-  const ambienteDoHook = { ...process.env, CLAUDE_PROJECT_DIR: RAIZ };
+  // PHATI_SEM_CARTAO: todo hook rodado aqui é do adaptador, sem cartão de aprovação (o ask vira APROVACAO_PENDENTE).
+  const ambienteDoHook = { ...process.env, CLAUDE_PROJECT_DIR: RAIZ, PHATI_SEM_CARTAO: '1' };
   // Orquestrador externo (Codex/OpenCode) não é executor: a marca só existe quando o
   // wrapper do executor a define no ambiente. `marcaExecutor: true` explícito continua
   // valendo para o Hermes, cuja marca vem do título da sessão mais o marcador do wrapper;
@@ -201,7 +202,11 @@ function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor, aprovados } 
           aprovacaoUtilizada = true;
           continue;
         }
-        pendente ??= `APROVACAO_PENDENTE: ${comando || '(comando ausente)'}`;
+        // Sem canal de clique (Codex, OpenCode, executor pelo ambiente), o ask vira negado e manda rodar na
+        // sessão principal. O Hermes (marcaExecutor explícito) tem a própria aprovação: segue com o marcador puro.
+        pendente ??= marcaExecutor === undefined
+          ? `APROVACAO_PENDENTE: ${comando || '(comando ausente)'} (${motivo}); rode na sessão principal para o mantenedor aprovar.`
+          : `APROVACAO_PENDENTE: ${comando || '(comando ausente)'}`;
         continue;
       }
       if (decisao === 'allow' && veredito.updatedInput && typeof veredito.updatedInput === 'object') {

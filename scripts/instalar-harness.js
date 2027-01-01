@@ -37,7 +37,7 @@ function substituirComandoShell(texto, home, raiz) {
 
 // Substitui os marcadores já nos valores interpretados do JSON; JSON.stringify cuida do escape.
 // Em comandos de hook, o caminho do script vira um argumento de shell citado.
-function substituirValor(valor, home, raiz, citarComando = false, chavePai = null) {
+function substituirValor(valor, home, raiz, citarComando = false, chavePai = '') {
   if (typeof valor === 'string') {
     return citarComando && chavePai === 'command'
       ? substituirComandoShell(valor, home, raiz)
@@ -251,6 +251,24 @@ function tirarQuebrasFinais(texto) {
 
 const RE_CHAVE_TOML = /^(\s*)((?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*)\s*=/;
 
+const ESCAPES_TOML = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', '"': '"', '\\': '\\' };
+
+// Miolo de string básica TOML com os escapes da especificação (\uXXXX, \UXXXXXXXX, \b \t \n \f \r \" \\).
+// Recusa outro escape (\/, \q), controle cru e code point fora de escalar; null se inválido.
+function decodificarBasicaToml(miolo) {
+  if (/[\u0000-\u0008\u000A-\u001F\u007F]/.test(miolo)) return null;
+  const escapes = /\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([btnfr"\\]))/g;
+  if (miolo.replace(escapes, '').includes('\\')) return null;
+  let valido = true;
+  const saida = miolo.replace(escapes, (_, u, U, simples) => {
+    if (simples) return ESCAPES_TOML[simples];
+    const cp = parseInt(u ?? U, 16);
+    if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) valido = false;
+    return valido ? String.fromCodePoint(cp) : '';
+  });
+  return valido ? saida : null;
+}
+
 // Lê uma chave TOML (segmentos separados por ponto, com aspas simples/duplas) a partir de `inicio`.
 // Colchetes e pontos dentro de nome entre aspas fazem parte do segmento, não são delimitadores.
 function lerChaveToml(texto, inicio) {
@@ -279,7 +297,8 @@ function lerChaveToml(texto, inicio) {
         if (d === '"') { fechou = true; break; }
       }
       if (!fechou) return null;
-      try { segmento = JSON.parse(bruto); } catch { return null; }
+      segmento = decodificarBasicaToml(bruto.slice(1, -1));
+      if (segmento === null) return null;
       i = fim;
     } else if (c === "'") {
       const fim = texto.indexOf("'", i + 1);
@@ -327,7 +346,8 @@ function normalizarChaveToml(bruta) {
   while ((m = re.exec(bruta)) !== null) {
     let segmento = m[1];
     if (segmento.startsWith('"')) {
-      try { segmento = JSON.parse(segmento); } catch { /* mantém a forma literal */ }
+      const decodificado = decodificarBasicaToml(segmento.slice(1, -1));
+      if (decodificado !== null) segmento = decodificado; // inválido: mantém a forma literal
     } else if (segmento.startsWith("'")) {
       segmento = segmento.slice(1, -1);
     }

@@ -90,7 +90,7 @@ test('a marca do executor não é forjável por comando nem por campo do payload
   assert.ok(decidir(bash('PHATI_EXECUTOR_ADAPTADOR=1 git commit -m x'), RAIZ));
   assert.ok(decidir(bash('PHATI_EXECUTOR_ADAPTADOR=1 npm test'), RAIZ));
   // Campo no payload do agente também não vira marca de ambiente.
-  const forjado = { ...bash('git commit -m x'), PHATI_EXECUTOR_ADAPTADOR: '1', __phatiExecutor: true };
+  const forjado = { ...bash('npm test'), PHATI_EXECUTOR_ADAPTADOR: '1', __phatiExecutor: true };
   assert.ok(decidir(forjado, RAIZ));
 });
 
@@ -110,10 +110,35 @@ test('Bash fora da lista é negado: testes, sed, branch, commit e push', () => {
     "sed -i 's/a/b/' servidor/x.py",
     'git switch -c feat/x',
     'git checkout -b feat/x',
-    'git commit -m x',
-    'git push origin feat/x',
     'rm -rf /tmp/x',
     'docker exec phati-app-1 sh',
+  ]) {
+    assert.ok(decidir(bash(comando), RAIZ), `deveria negar: ${comando}`);
+  }
+});
+
+test('sessão principal roda git commit/push e gh pr comment/merge como comando simples (feliz)', () => {
+  for (const comando of [
+    'git commit -m x',
+    'rtk git commit -F /tmp/claude-msg.txt',
+    'rtk git push -u origin feat/x',
+    'gh pr comment 12 --body "obrigado"',
+    'rtk gh pr merge 12 --squash',
+  ]) {
+    assert.equal(decidir(bash(comando), RAIZ), null, `deveria passar: ${comando}`);
+  }
+});
+
+test('sessão principal: encadeado, com prefixo de variável ou com substituição segue negado (infeliz)', () => {
+  for (const comando of [
+    'git commit -m x && npm test',
+    'git commit -m x; rm -rf /tmp/x',
+    'git push origin feat/x | tee log',
+    'git commit -m x > log',
+    'PHATI_EXECUTOR_ADAPTADOR=1 git commit -m x',
+    'git commit -m "$(cat msg)"',
+    'gh pr view 12',
+    'gh pr merge 12 && npm test',
   ]) {
     assert.ok(decidir(bash(comando), RAIZ), `deveria negar: ${comando}`);
   }
@@ -308,8 +333,6 @@ test('Bot B: /usr/bin/claude com qualquer opção além de -p, sem texto ou com 
       '/usr/bin/claude -p `rm -rf /tmp/x`',
       'claude --print "x"',
       'claude "x"',
-      'git commit -m x',
-      'git push origin feat/x',
       'npm test',
     ]) {
       assert.ok(decidir(bash(comando), RAIZ), `deveria negar: ${comando}`);

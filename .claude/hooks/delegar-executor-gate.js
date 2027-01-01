@@ -30,7 +30,10 @@
 //   - leitura estrita: ls, cat, head, tail, wc, rg, grep, date,
 //     git status|diff|log, docker ps — com ou sem `rtk`, e com `cd`.
 // Fora disso, nega: redirecionamento, substituição de comando, shell (`bash -c`),
-// encadeamento com comando fora da lista. `git commit`/`git push` vão ao executor.
+// encadeamento com comando fora da lista.
+// Exceção da sessão principal: `git commit`, `git push`, `gh pr comment` e `gh pr merge` passam
+// como comando simples único, sem prefixo de variável, sem encadeamento. O revisao-pre-commit,
+// a branch e a mensagem de commit seguem nos seus gates; o push proibido segue no autorizacao-gate.
 //
 // Falha fechada no que pode executar; payload malformado não derruba o turno.
 
@@ -253,6 +256,27 @@ function bashPermitido(texto, { botB = false, fallbacks = [] } = {}) {
   return permitido;
 }
 
+// Comandos de git e PR que a sessão principal roda sozinhos (ver cabeçalho). Um comando simples, sem
+// prefixo de variável (`VAR=1 git ...` não ganha a exceção), sem encadeamento nem substituição.
+const SESSAO_GIT = new Set(['commit', 'push']);
+const SESSAO_GH = new Set(['comment', 'merge']);
+function ehComandoDeSessao(texto) {
+  const v = varrer(texto);
+  if (v.separadores !== 0 || v.redir || v.sub || v.aspaAberta) return false;
+  const achados = [];
+  try {
+    percorrer(texto, [process.cwd()], (c) => { achados.push(c); });
+  } catch {
+    return false;
+  }
+  if (achados.length !== 1) return false;
+  const c = achados[0];
+  if (c.profundidade || c.dado || Object.keys(c.prefixo || {}).length > 0) return false;
+  if (c.nome === 'git') return SESSAO_GIT.has(desmontarGit(c.palavras).sub ?? '');
+  if (c.nome === 'gh') return c.palavras[0]?.v === 'pr' && SESSAO_GH.has(c.palavras[1]?.v);
+  return false;
+}
+
 // --- Veredito ----------------------------------------------------------------
 
 function decidir(entrada, raiz, home) {
@@ -280,7 +304,7 @@ function decidir(entrada, raiz, home) {
     // DeepSeek é executor efetivo do chat: o wrapper direto dele passa sem fallback.
     const efetivo = estado.pedido_tarefa || estado.padrao || null;
     const liberados = wrapperDeepseekLiberado(efetivo, fallbacks, estado.falha_luna === true) ? [...fallbacks, 'deepseek'] : fallbacks;
-    if (bashPermitido(comando, { botB: vemDoBotB(), fallbacks: liberados })) return null;
+    if (bashPermitido(comando, { botB: vemDoBotB(), fallbacks: liberados }) || ehComandoDeSessao(comando)) return null;
     return mensagem(entrada, home, 'Bash', null, comando);
   }
 

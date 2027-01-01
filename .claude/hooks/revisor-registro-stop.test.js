@@ -516,3 +516,52 @@ test('registro por delta (feliz): achado aberto declarado corrigido libera a apr
     assert.equal(verificar(wt).ok, true);
   });
 });
+
+// Sessão com cwd fora de qualquer repositório (pasta da thread do Orca): o hook do projeto registra o worktree
+// indicado no relatório. O projeto é uma cópia do hook e dos scripts que ele importa, com worktree revisado.
+const ARQUIVOS_DO_HOOK = ['scripts/revisao-pre-commit.js', 'scripts/revisao-delta.js', '.claude/hooks/ler-payload.js', '.claude/hooks/revisor-registro-stop.js'];
+
+function projetoComHook(fn) {
+  const proj = criarRepo('rrs-proj-');
+  const wt = path.join(path.dirname(proj), `${path.basename(proj)}-wt`);
+  const fora = fs.mkdtempSync(path.join(os.tmpdir(), 'rrs-fora-'));
+  try {
+    for (const rel of ARQUIVOS_DO_HOOK) {
+      fs.mkdirSync(path.dirname(path.join(proj, rel)), { recursive: true });
+      fs.copyFileSync(path.join(__dirname, '..', '..', rel), path.join(proj, rel));
+    }
+    gitEm(proj, ['add', '-A']);
+    gitEm(proj, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'hook']);
+    gitEm(proj, ['worktree', 'add', '-q', '-b', 'feat-fora', wt]);
+    instalarLockESkills(wt);
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'um\n');
+    gitEm(wt, ['add', 'a.txt']);
+    const hook = require(path.join(proj, '.claude', 'hooks', 'revisor-registro-stop.js'));
+    fn({ proj, wt, fora, hook, transcript: transcriptCompleto(fora) });
+  } finally {
+    fs.rmSync(wt, { recursive: true, force: true });
+    fs.rmSync(proj, { recursive: true, force: true });
+    fs.rmSync(fora, { recursive: true, force: true });
+  }
+}
+
+test('feliz (cwd fora do repo): o hook do projeto registra o marcador do worktree revisado', () => {
+  projetoComHook(({ wt, fora, hook, transcript }) => {
+    const v = hook.decidir({ agent_type: AGENTE_TESTE, cwd: fora, agent_transcript_path: transcript, last_assistant_message: `repositorio: ${wt}\nbloqueantes: 0` });
+    assert.equal(v.acao, 'registrado', v.motivo);
+    assert.equal(verificar(wt).ok, true);
+  });
+});
+
+test('infeliz (cwd fora do repo): repositorio de outro projeto não grava', () => {
+  projetoComHook(({ fora, hook, transcript }) => {
+    const outro = criarRepo('rrs-outro-');
+    try {
+      const v = hook.decidir({ agent_type: AGENTE_TESTE, cwd: fora, agent_transcript_path: transcript, last_assistant_message: `repositorio: ${outro}\nbloqueantes: 0` });
+      assert.equal(v.acao, 'nao-registrar');
+      assert.match(v.motivo, /é de outro projeto/);
+    } finally {
+      fs.rmSync(outro, { recursive: true, force: true });
+    }
+  });
+});

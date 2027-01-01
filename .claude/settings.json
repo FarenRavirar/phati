@@ -218,21 +218,14 @@
       {
         "matcher": "Agent|Bash|mcp__phati-executor__phati_executor|AskUserQuestion",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
-      },
-      {
-        "matcher": "Skill|Bash|mcp__phati-executor__phati_executor",
-        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" }]
       }
     ],
     "PostToolUse": [
       {"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-executor-gate.js\""}]},
+      {"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/aprovacao-clique.js\""}]},
       {
         "matcher": "AskUserQuestion",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
-      },
-      {
-        "matcher": "AskUserQuestion",
-        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" }]
       },
       {
         "matcher": "Bash|mcp__phati-executor__phati_executor",
@@ -268,7 +261,6 @@
           {"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-executor-gate.js\""},
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-sessao.js\"" },
-          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sugestoes-pendentes.js\"" }
         ]

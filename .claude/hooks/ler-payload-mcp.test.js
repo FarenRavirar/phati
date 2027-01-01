@@ -26,8 +26,9 @@ const mcp = (arguments_, extra = {}) => JSON.stringify({
   ...extra,
 });
 
-function gate(nome, payload) {
-  const r = spawnSync('node', [path.join(__dirname, nome)], { input: payload, encoding: 'utf8', timeout: 10000 });
+function gate(nome, payload, ambiente = {}) {
+  const env = { ...process.env, ...ambiente };
+  const r = spawnSync('node', [path.join(__dirname, nome)], { input: payload, encoding: 'utf8', timeout: 10000, env });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
 }
@@ -71,14 +72,16 @@ test('ponta a ponta: MCP com argumento inválido é negado pelo delegar-executor
 });
 
 test('ponta a ponta: MCP com --aprovado de commit pede autorização nominal (autorizacao-gate)', () => {
-  const v = gate('autorizacao-gate.js', mcp(['--luna', '--aprovado', 'git commit -m x', RAIZ, 'tarefa']));
-  assert.equal(v.permissionDecision, 'ask');
+  // Sessão principal (CLAUDECODE=1 herdado): nega com o pedido `Aprovar: <comando traduzido>`, sem `ask`.
+  const v = gate('autorizacao-gate.js', mcp(['--luna', '--aprovado', 'git commit -m x', RAIZ, 'tarefa']), { CLAUDECODE: '1' });
+  assert.equal(v.permissionDecision, 'deny');
   assert.match(v.permissionDecisionReason, /commit-sem-autorizacao/);
+  assert.match(v.permissionDecisionReason, /Aprovar: phati-executor-deepseek '--luna'/);
 });
 
 test('ponta a ponta: MCP com --aprovado de merge pede autorização nominal (autorizacao-gate)', () => {
-  const v = gate('autorizacao-gate.js', mcp(['--luna', '--aprovado', 'gh pr merge 1', RAIZ, 'tarefa']));
-  assert.equal(v.permissionDecision, 'ask');
+  const v = gate('autorizacao-gate.js', mcp(['--luna', '--aprovado', 'gh pr merge 1', RAIZ, 'tarefa']), { CLAUDECODE: '1' });
+  assert.equal(v.permissionDecision, 'deny');
   assert.match(v.permissionDecisionReason, /merge-sem-autorizacao/);
 });
 

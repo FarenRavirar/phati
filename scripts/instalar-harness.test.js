@@ -64,6 +64,7 @@ test('instala todos os modelos em HOME temporário com marcadores substituídos'
       '.config/phati-opencode-gemini/opencode.json',
       '.codex/config.toml',
       '.codex/hooks.json',
+      '.claude/agents/revisor-pre-commit.md',
     ];
     for (const rel of destinos) {
       assert.ok(fs.existsSync(path.join(home, rel)), rel);
@@ -85,6 +86,23 @@ test('instala todos os modelos em HOME temporário com marcadores substituídos'
     const textoHooks = JSON.stringify(hooks);
     assert.ok(textoHooks.includes(`${RAIZ}/.claude/hooks/codex-pretooluse.js`));
     assert.doesNotMatch(textoHooks, /orca-agent-hook/);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('agente revisor-pre-commit vai para ~/.claude/agents igual ao repo e faz backup do que já existia', () => {
+  const home = homeTemp();
+  try {
+    const origem = fs.readFileSync(path.join(RAIZ, '.claude', 'agents', 'revisor-pre-commit.md'), 'utf8');
+    const pasta = path.join(home, '.claude', 'agents');
+    assert.equal(rodar([], home).status, 0);
+    assert.equal(fs.readFileSync(path.join(pasta, 'revisor-pre-commit.md'), 'utf8'), origem);
+    fs.writeFileSync(path.join(pasta, 'revisor-pre-commit.md'), 'versao antiga\n');
+    const r = rodar([], home);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(path.join(pasta, 'revisor-pre-commit.md'), 'utf8'), origem);
+    const backups = listarArquivos(pasta).filter((rel) => rel.includes('.bak-harness-'));
+    assert.equal(backups.length, 1);
+    assert.equal(fs.readFileSync(path.join(pasta, backups[0]), 'utf8'), 'versao antiga\n');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -648,6 +666,8 @@ test('instala com aspas simples e duplas na raiz: TOML, hooks JSON e plugin cont
     fs.cpSync(path.join(RAIZ, 'harness'), path.join(raizFalsa, 'harness'), { recursive: true });
     fs.copyFileSync(SCRIPT, path.join(raizFalsa, 'scripts/instalar-harness.js'));
     fs.copyFileSync(path.join(RAIZ, 'scripts/codex-hooks.json'), path.join(raizFalsa, 'scripts/codex-hooks.json'));
+    fs.mkdirSync(path.join(raizFalsa, '.claude', 'agents'), { recursive: true });
+    fs.copyFileSync(path.join(RAIZ, '.claude/agents/revisor-pre-commit.md'), path.join(raizFalsa, '.claude/agents/revisor-pre-commit.md'));
     const r = spawnSync(process.execPath, [path.join(raizFalsa, 'scripts/instalar-harness.js')], {
       encoding: 'utf8', env: { ...process.env, HOME: home },
     });
@@ -752,6 +772,36 @@ test('config.toml aceita colchetes dentro de nome de tabela entre aspas', () => 
   assert.match(saida, /^args = \["novo"\]$/m);
 });
 
+test('config.toml lê escapes \\U e \\u na chave entre aspas e preserva o cabeçalho', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const existente = [
+    '[projects."/tmp/\\U0001F680"]',
+    'trust_level = "trusted"',
+    '',
+    '[projects."/tmp/\\u00e9"]',
+    'trust_level = "trusted"',
+    '',
+    '[mcp_servers.context7]',
+    'command = "antigo"',
+    '',
+  ].join('\n');
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\nargs = ["novo"]\n';
+  const saida = mesclarConfigToml(existente, modelo);
+  assert.match(saida, /^\[projects\."\/tmp\/\\U0001F680"\]\ntrust_level = "trusted"$/m);
+  assert.match(saida, /^\[projects\."\/tmp\/\\u00e9"\]\ntrust_level = "trusted"$/m);
+  assert.match(saida, /^command = "node"$/m);
+  assert.equal(mesclarConfigToml(saida, modelo), saida);
+});
+
+test('config.toml recusa escape inválido na chave entre aspas sem gerar saída', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\n';
+  for (const escape of ['\\q', '\\/', '\\U00110000', '\\U0000D800', '\\u12']) {
+    const existente = `[projects."/tmp/${escape}"]\ntrust_level = "trusted"\n`;
+    assert.throws(() => mesclarConfigToml(existente, modelo), /TOML inválido/, escape);
+  }
+});
+
 test('config.toml compara cabeçalhos TOML pelo nome interpretado', () => {
   const { mesclarConfigToml } = require(SCRIPT);
   const modelo = '[mcp_servers.context7]\ncommand = "node"\nargs = ["novo"]\n';
@@ -775,6 +825,8 @@ test('comandos de hooks instalados executam o sentinela com raiz simples, espaç
       fs.cpSync(path.join(RAIZ, 'harness'), path.join(raizFalsa, 'harness'), { recursive: true });
       fs.copyFileSync(SCRIPT, path.join(raizFalsa, 'scripts/instalar-harness.js'));
       fs.copyFileSync(path.join(RAIZ, 'scripts/codex-hooks.json'), path.join(raizFalsa, 'scripts/codex-hooks.json'));
+      fs.mkdirSync(path.join(raizFalsa, '.claude', 'agents'), { recursive: true });
+      fs.copyFileSync(path.join(RAIZ, '.claude/agents/revisor-pre-commit.md'), path.join(raizFalsa, '.claude/agents/revisor-pre-commit.md'));
       const home = homeTemp();
       try {
         const r = spawnSync(process.execPath, [path.join(raizFalsa, 'scripts/instalar-harness.js')], {

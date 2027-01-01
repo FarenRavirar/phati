@@ -34,6 +34,11 @@
       "origem": "scripts/codex-hooks.json",
       "destino": "__PHATI_HOME__/.codex/hooks.json",
       "tipo": "hooks"
+    },
+    {
+      "origem": ".claude/agents/revisor-pre-commit.md",
+      "destino": "__PHATI_HOME__/.claude/agents/revisor-pre-commit.md",
+      "tipo": "texto"
     }
   ]
 }

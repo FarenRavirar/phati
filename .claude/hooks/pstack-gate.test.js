@@ -385,5 +385,4 @@ test('settings.json religa analise-antes-gate na ordem e registra pstack-gate', 
   const userPrompt = settings.hooks.UserPromptSubmit.flatMap((e) => e.hooks.map((h) => h.command));
   assert.ok(userPrompt.some((c) => c.includes('pstack-gate.js')));
   assert.ok(userPrompt.some((c) => c.includes('executor-padrao-gate.js')));
-  assert.ok(userPrompt.some((c) => c.includes('revisao-pedida-gate.js')));
 });

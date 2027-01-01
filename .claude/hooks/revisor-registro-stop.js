@@ -64,7 +64,7 @@ function skillsCarregadas(transcriptPath) {
 
 // Repositório em que o revisor trabalhou. O revisor emite a linha `repositorio: <caminho absoluto>` (a
 // última vale): o worktree revisado. O cwd do hook pode ser o tree principal, então a linha é o alvo.
-// Valida que o caminho existe, é raiz de worktree e é do mesmo projeto (git-common-dir igual ao do cwd).
+// Valida que o caminho existe, é raiz de worktree e é do mesmo projeto (git-common-dir igual ao do cwd, ou ao do hook).
 const LINHA_REPOSITORIO = /^repositorio:\s*(.+?)\s*$/gm;
 
 function gitSaida(dir, args) {
@@ -85,7 +85,8 @@ function repositorioDoRelatorio(texto, cwdHook) {
     return c ? fs.realpathSync(c) : null;
   };
   const comumDoRelatorio = comum(real);
-  const comumDoHook = comum(cwdHook);
+  // cwd fora de repositório (pasta da thread): o projeto de referência é o do próprio hook.
+  const comumDoHook = comum(cwdHook) || comum(path.join(__dirname, '..', '..'));
   if (!comumDoHook || comumDoRelatorio !== comumDoHook) return { motivo: 'repositorio do relatório é de outro projeto: ' + ultimo };
   return { raiz: real };
 }
