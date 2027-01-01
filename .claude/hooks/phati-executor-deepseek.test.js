@@ -464,6 +464,18 @@ test('--revisor: registra marcador no stage alvo e sai concluido com bloqueantes
   assert.equal(rev.verificar(amb.repo, { padrao: 'deepseek' }).ok, true);
 });
 
+test('--revisor: o pedido ao revisor leva worktree com a raiz absoluta, também quando o alvo é subpasta', () => {
+  const amb = ambienteRevisor();
+  const raiz = fs.realpathSync(amb.repo);
+  const sub = path.join(amb.repo, 'sub');
+  fs.mkdirSync(sub);
+  rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'prompt' });
+  assert.ok(logDe(amb).split('\n').includes('worktree: ' + raiz), logDe(amb));
+  fs.rmSync(amb.log, { force: true });
+  rodar(['--deepseek', '--revisor', sub, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'prompt' });
+  assert.ok(logDe(amb).split('\n').includes('worktree: ' + raiz), logDe(amb));
+});
+
 test('--revisor: relatório sem linha bloqueantes sai com falha e motivo, sem marcador', () => {
   const amb = ambienteRevisor();
   const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-sem-contagem' });

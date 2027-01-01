@@ -657,6 +657,36 @@ test('recusa TOML resultante inválido antes de substituir a configuração exis
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+test('recusa mcp_servers inline na raiz que colide com [mcp_servers.context7] gerado', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\nargs = []\n';
+  assert.throws(
+    () => mesclarConfigToml('mcp_servers = { context7 = { command = "antigo" } }\n', modelo),
+    /TOML inválido/,
+  );
+  assert.throws(
+    () => mesclarConfigToml('mcp_servers = { outro = { command = "x" } }\n', modelo),
+    /TOML inválido/,
+  );
+  assert.equal(
+    mesclarConfigToml('[mcp_servers]\noutro = { command = "x" }\n', modelo).includes('[mcp_servers.context7]'),
+    true,
+  );
+});
+
+test('recusa [[mcp_servers]] e [[mcp_servers.context7]] que colidem com a tabela gerada', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\nargs = []\n';
+  assert.throws(
+    () => mesclarConfigToml('[[mcp_servers.context7]]\ncommand = "antigo"\n', modelo),
+    /TOML inválido/,
+  );
+  assert.throws(
+    () => mesclarConfigToml('[[mcp_servers]]\ncommand = "x"\n', modelo),
+    /TOML inválido/,
+  );
+});
+
 test('instala com aspas simples e duplas na raiz: TOML, hooks JSON e plugin continuam válidos', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-harness-aspas-'));
   const home = homeTemp();
@@ -858,5 +888,37 @@ test('comandos de hooks instalados executam o sentinela com raiz simples, espaç
     }
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('config.toml trata "a.b" (chave única) e a.b (caminho aninhado) como chaves distintas', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\n';
+  const existente = '[outro]\n"a.b" = "literal"\na.b = "aninhada"\n';
+  const saida = mesclarConfigToml(existente, modelo);
+  assert.match(saida, /^"a\.b" = "literal"$/m);
+  assert.match(saida, /^a\.b = "aninhada"$/m);
+});
+
+test('config.toml aceita a mesma subtabela dentro de elementos diferentes de [[outro]]', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\n';
+  const existente = '[[outro]]\n[outro.opcoes]\nx = 1\n\n[[outro]]\n[outro.opcoes]\nx = 2\n';
+  const saida = mesclarConfigToml(existente, modelo);
+  assert.equal((saida.match(/^\[outro\.opcoes\]$/gm) || []).length, 2);
+});
+
+test('config.toml recusa a mesma subtabela duas vezes sem [[ ]] entre elas', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\n';
+  const existente = '[outro.opcoes]\nx = 1\n[outro.opcoes]\nx = 2\n';
+  assert.throws(() => mesclarConfigToml(existente, modelo), /tabela duplicada outro\.opcoes/);
+});
+
+test('config.toml recusa chave com caminho que redefine a tabela MCP, sem gravar saída inválida', () => {
+  const { mesclarConfigToml } = require(SCRIPT);
+  const modelo = '[mcp_servers.context7]\ncommand = "node"\n';
+  for (const existente of ['[mcp_servers]\ncontext7.command = "a"\n', '[mcp_servers]\ncontext7 = { command = "a" }\n']) {
+    assert.throws(() => mesclarConfigToml(existente, modelo), /TOML inválido.*context7/, existente);
   }
 });

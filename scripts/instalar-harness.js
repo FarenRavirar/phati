@@ -27,7 +27,7 @@ function ehObjeto(valor) {
 
 // Quoting POSIX para um argumento de shell (aspas simples, com '\\'' para aspas internas).
 function citarShell(texto) {
-  return `'${String(texto).replace(/'/g, "'\\''")}'`;
+  return `'${String(texto).replaceAll("'", String.raw`'\''`)}'`;
 }
 
 function substituirComandoShell(texto, home, raiz) {
@@ -262,7 +262,7 @@ function decodificarBasicaToml(miolo) {
   let valido = true;
   const saida = miolo.replace(escapes, (_, u, U, simples) => {
     if (simples) return ESCAPES_TOML[simples];
-    const cp = parseInt(u ?? U, 16);
+    const cp = Number.parseInt(u ?? U, 16);
     if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) valido = false;
     return valido ? String.fromCodePoint(cp) : '';
   });
@@ -339,22 +339,11 @@ function lerCabecalhoToml(linha) {
   return { segmentos: chave.segmentos, cabecalhoArray };
 }
 
-function normalizarChaveToml(bruta) {
-  const partes = [];
-  const re = /\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*(?:\.|$)/g;
-  let m;
-  while ((m = re.exec(bruta)) !== null) {
-    let segmento = m[1];
-    if (segmento.startsWith('"')) {
-      const decodificado = decodificarBasicaToml(segmento.slice(1, -1));
-      if (decodificado !== null) segmento = decodificado; // inválido: mantém a forma literal
-    } else if (segmento.startsWith("'")) {
-      segmento = segmento.slice(1, -1);
-    }
-    partes.push(segmento);
-    if (m[0] === '') re.lastIndex += 1;
-  }
-  return partes.join('.');
+// Identidade da chave: segmentos já decodificados (escapes \U e aspas), sem juntar por ponto, para que
+// `"a.b"` (chave única) e `a.b` (caminho aninhado) não virem a mesma chave. Chave inválida vira null.
+function segmentosDaChaveToml(bruta) {
+  const lida = lerChaveToml(bruta, 0);
+  return lida ? lida.segmentos : null;
 }
 
 // Consome o valor completo de uma chave (escalar, array, tabela inline ou string multilinha),
@@ -492,8 +481,8 @@ function analisarBlocosToml(texto, arquivo = 'config.toml') {
   const linhas = normalizado === '' ? [] : normalizado.split('\n');
   const blocos = [];
   let atual = { cabecalho: null, cabecalhoId: null, cabecalhoArray: false, linhas: [], entradas: [] };
-  const adicionarEntrada = (chave, linhasEntrada) => {
-    atual.entradas.push({ chave, linhas: linhasEntrada });
+  const adicionarEntrada = (chave, linhasEntrada, segmentos = null) => {
+    atual.entradas.push({ chave, segmentos, linhas: linhasEntrada });
     atual.linhas.push(...linhasEntrada);
   };
   let i = 0;
@@ -519,10 +508,10 @@ function analisarBlocosToml(texto, arquivo = 'config.toml') {
       continue;
     }
     const m = RE_CHAVE_TOML.exec(linha);
-    if (!m) throw new Error(`TOML inválido em ${arquivo}: ${linha.trim()}`);
-    const chave = normalizarChaveToml(m[2]);
+    const segmentos = m ? segmentosDaChaveToml(m[2]) : null;
+    if (!segmentos) throw new Error(`TOML inválido em ${arquivo}: ${linha.trim()}`);
     const quantidade = consumirValorToml(linhas, i, m[0].length, arquivo);
-    adicionarEntrada(chave, linhas.slice(i, i + quantidade));
+    adicionarEntrada(JSON.stringify(segmentos), linhas.slice(i, i + quantidade), segmentos);
     i += quantidade;
   }
   blocos.push(atual);
@@ -562,21 +551,45 @@ function mesclarBlocoToml(blocoExistente, blocoModelo) {
   return [blocoExistente.linhas[0], ...corpo];
 }
 
+// `sub` é subtabela estrita de `pai` (começa com pai e é mais longa).
+function ehSubtabela(pai, sub) {
+  return sub.length > pai.length && pai.every((segmento, i) => sub[i] === segmento);
+}
+
 function validarToml(texto, arquivo = 'config.toml') {
   const blocos = analisarBlocosToml(texto, arquivo);
-  const tabelas = new Set();
+  const tabelas = new Map();
+  const caminhosSimples = blocos.filter((b) => b.cabecalho !== null && !b.cabecalhoArray).map((b) => b.cabecalho);
+  const tabelasSimples = new Set(caminhosSimples.map((c) => JSON.stringify(c)));
   for (const bloco of blocos) {
     if (bloco.cabecalho !== null && !bloco.cabecalhoArray) {
       if (tabelas.has(bloco.cabecalhoId)) {
         throw new Error(`TOML inválido em ${arquivo}: tabela duplicada ${bloco.cabecalho.join('.')}`);
       }
-      tabelas.add(bloco.cabecalhoId);
+      tabelas.set(bloco.cabecalhoId, bloco.cabecalho);
     }
+    // Cada elemento de [[x]] tem as próprias subtabelas: [x.y] pode voltar depois de outro [[x]].
+    if (bloco.cabecalho !== null && bloco.cabecalhoArray) {
+      for (const [id, segmentos] of tabelas) {
+        if (ehSubtabela(bloco.cabecalho, segmentos)) tabelas.delete(id);
+      }
+    }
+    const base = bloco.cabecalho || [];
     const chaves = new Set();
     for (const entrada of bloco.entradas) {
       if (entrada.chave === null) continue;
-      if (chaves.has(entrada.chave)) throw new Error(`TOML inválido em ${arquivo}: chave duplicada ${entrada.chave}`);
+      if (chaves.has(entrada.chave)) throw new Error(`TOML inválido em ${arquivo}: chave duplicada ${entrada.segmentos.join('.')}`);
       chaves.add(entrada.chave);
+      // Chave com caminho (`x.y = ...` ou `x = { ... }`) que coincide com uma tabela do arquivo redefine essa tabela.
+      const completo = [...base, ...entrada.segmentos];
+      for (let n = base.length + 1; n <= completo.length; n += 1) {
+        if (tabelasSimples.has(JSON.stringify(completo.slice(0, n)))) {
+          throw new Error(`TOML inválido em ${arquivo}: ${completo.slice(0, n).join('.')} é chave e também tabela`);
+        }
+      }
+      // Valor inline ou escalar não pode ser estendido por [x.y] depois (ex.: `x = { ... }` e `[x.y]`).
+      const estendida = caminhosSimples.find((caminho) => ehSubtabela(completo, caminho));
+      if (estendida) throw new Error(`TOML inválido em ${arquivo}: ${completo.join('.')} é chave e tem tabela ${estendida.join('.')}`);
     }
   }
   return texto;
@@ -597,6 +610,13 @@ function mesclarConfigToml(existente, modelo, arquivo = 'config.toml') {
   }
 
   const blocos = separarBlocosToml(existente, arquivo);
+  // [[x]] com tabela do modelo sob x (ou igual a ela) faz a tabela gerada cair dentro da lista: recusa antes de gravar.
+  for (const bloco of blocos) {
+    if (!bloco.cabecalhoArray) continue;
+    const colide = blocosModelo.some((m) => m.cabecalho.length >= bloco.cabecalho.length
+      && JSON.stringify(m.cabecalho.slice(0, bloco.cabecalho.length)) === bloco.cabecalhoId);
+    if (colide) throw new Error(`TOML inválido em ${arquivo}: ${bloco.cabecalho.join('.')} é lista de tabelas ([[...]]) e também tabela do modelo`);
+  }
   const saida = [];
   const garantirVazia = () => {
     if (saida.length > 0 && saida.at(-1) !== '') saida.push('');

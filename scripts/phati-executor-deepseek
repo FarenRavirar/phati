@@ -211,7 +211,9 @@ process.stdout.write(JSON.stringify({hash:hash.hash,skills:rev.skillsObrigatoria
 NODE
 )" || falhar 2 entrada_invalida 'escolha o executor ou stage inválido'
   [[ -r "$REPO_MODULOS/.claude/agents/revisor-pre-commit.md" ]] || falhar 3 indisponivel agente_revisor_ausente
-  prompt="$(cat -- "$REPO_MODULOS/.claude/agents/revisor-pre-commit.md")"$'\n\n'"Revise o stage de $alvo sem editar. Termine com bloqueantes: N."
+  # O agente revisor exige `worktree: <raiz absoluta>` no pedido (.claude/agents/revisor-pre-commit.md, Entrada).
+  raiz_revisao="$(git -C "$alvo" rev-parse --show-toplevel 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
+  prompt="$(cat -- "$REPO_MODULOS/.claude/agents/revisor-pre-commit.md")"$'\n\n'"Revise o stage de $alvo sem editar."$'\n'"worktree: $raiz_revisao"$'\n'"Termine com bloqueantes: N."
 fi
 if [[ "$PERFIL_EXEC" == luna ]]; then
   AUTH="${PHATI_LUNA_AUTH_ARQUIVO:-$AUTH}"

@@ -46,7 +46,7 @@ export default {
     const contextoDe = (id) => {
       if (!id) return '';
       const lista = pendentes.get(id);
-      if (!lista || !lista.length) return '';
+      if (!lista?.length) return '';
       pendentes.delete(id);
       return lista.join('\n\n');
     };
