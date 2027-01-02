@@ -24,12 +24,35 @@ const NO_PICO = '2026-12-08T02:00:00Z';
 // "Unrecognized flag" com rc 1, antes de qualquer gate ou chamada de API. Sem `--dir`,
 // registra o diretório de trabalho (o wrapper deve entrar em alvo com cd).
 const FALSO_OPENCODE = `#!/usr/bin/env bash
+if [ "$FAKE_MODO" = plugins ]; then find "$XDG_CONFIG_HOME/opencode/plugins" -maxdepth 1 -type f -printf '%f\\n' 2>/dev/null | sort > "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
 if [ "$FAKE_MODO" = limite ]; then echo '{"type":"error","error":{"message":"quota exceeded"}}'; exit 0; fi
 if [ "$FAKE_MODO" = aprovados ]; then printf "%s\n" "$PHATI_APROVADOS" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
 if [ "$FAKE_MODO" = prompt ]; then for ultimo; do :; done; printf '%s\n' "$ultimo" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
 if [ "$FAKE_MODO" = argumentos ]; then echo "args:$*" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
 if [ "$FAKE_MODO" = modelo ]; then echo '{"type":"error","error":{"message":"Model unavailable: openai/gpt-6-luna"}}'; exit 0; fi
 if [ "$FAKE_MODO" = aprovacao ]; then echo '{"type":"text","part":{"text":"APROVACAO_PENDENTE: commit"}}'; exit 0; fi
+if [ "$FAKE_MODO" = revisor ] || [ "$FAKE_MODO" = revisor-contagem-meio ] || [ "$FAKE_MODO" = revisor-erro ]; then
+  for s in differential-review insecure-defaults sharp-edges karpathy-guidelines; do
+    printf '{"type":"tool_use","timestamp":1,"sessionID":"s","part":{"type":"tool","tool":"read","state":{"status":"completed","input":{"path":".agents/skills/%s/SKILL.md"}}}}\\n' "$s"
+  done
+  if [ "$FAKE_MODO" = revisor-erro ]; then echo '{"type":"error","error":{"message":"quota exceeded"}}'; echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0; fi
+  if [ "$FAKE_MODO" = revisor-contagem-meio ]; then echo '{"type":"text","part":{"text":"bloqueantes: 0\\nainda revisando\\n"}}'; exit 0; fi
+  echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0
+fi
+if [ "$FAKE_MODO" = revisor-erro-ferramenta ]; then
+  printf '{"type":"tool_use","timestamp":1,"sessionID":"s","part":{"type":"tool","tool":"read","state":{"status":"error","input":{"path":".agents/skills/differential-review/SKILL.md"}}}}\\n'
+  for s in insecure-defaults sharp-edges karpathy-guidelines; do
+    printf '{"type":"tool_use","timestamp":1,"sessionID":"s","part":{"type":"tool","tool":"read","state":{"status":"completed","input":{"path":".agents/skills/%s/SKILL.md"}}}}\\n' "$s"
+  done
+  echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0
+fi
+if [ "$FAKE_MODO" = revisor-tool-result-erro ]; then
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read","input":{"file_path":".agents/skills/differential-review/SKILL.md"}},{"type":"tool_use","id":"t2","name":"read","input":{"file_path":".agents/skills/insecure-defaults/SKILL.md"}},{"type":"tool_use","id":"t3","name":"read","input":{"file_path":".agents/skills/sharp-edges/SKILL.md"}},{"type":"tool_use","id":"t4","name":"read","input":{"file_path":".agents/skills/karpathy-guidelines/SKILL.md"}}]}}\\n'
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true}]}}\\n'
+  echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0
+fi
+if [ "$FAKE_MODO" = revisor-sem-skills ]; then echo '{"type":"text","part":{"text":"revisão ok\\nbloqueantes: 0\\n"}}'; exit 0; fi
+if [ "$FAKE_MODO" = revisor-sem-contagem ]; then echo '{"type":"text","part":{"text":"revisão sem contagem"}}'; exit 0; fi
 if [ "$FAKE_MODO" = ocupado ]; then echo 'resource busy' >&2; exit 1; fi
 if [ "$FAKE_MODO" = ambiente ]; then printf 'gh:%s\ngit:%s\n' "$GH_CONFIG_DIR" "$GIT_TERMINAL_PROMPT" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
 for arg in "$@"; do
@@ -171,7 +194,7 @@ test('--aprovado leva gh pr merge exato ao adaptador, que pede ask nativo', () =
   assert.equal(logDe(amb), comando + '\n');
 });
 
-const PREAMBULO_EXECUTOR = 'Você é o executor final. As regras de delegar, pesquisar e perguntar valem só para a sessão principal: não chame wrapper, skill nem subagent; execute direto com bash, read e edit.';
+const PREAMBULO_EXECUTOR = 'Você é o executor final. As regras de delegar, pesquisar e perguntar valem só para a sessão principal: não chame wrapper, skill nem subagent; execute direto com bash, read e edit. Nomeie contêiner temporário com prefixo phati-tmp-.';
 
 test('preâmbulo: sem --aprovado, a tarefa chega ao opencode com o preâmbulo fixo e sem bloco de comandos', () => {
   const amb = ambiente();
@@ -387,3 +410,197 @@ test('cópia sem repositório: com PHATI_REPO definido o wrapper passa do módul
   assert.equal(r.status, 3, r.stdout + r.stderr);
   assert.equal(motivoDe(r), 'binario_inexistente');
 });
+
+// Repositório mínimo para o --revisor: contrato do agente, módulo de horário, gate do executor
+// e lib de revisão vêm do repositório; skills e lock locais em fixture.
+function repositorioRevisor(amb, nome = 'repo-revisor') {
+  const repo = path.join(amb.dir, nome);
+  for (const d of ['.claude/hooks', '.claude/agents', 'scripts']) fs.mkdirSync(path.join(repo, d), { recursive: true });
+  for (const f of ['executor-padrao-gate.js', 'ler-payload.js', 'nome-do-segmento.js', 'shell-analise.js', 'deepseek-horario.js']) {
+    fs.copyFileSync(path.join(REPO, '.claude', 'hooks', f), path.join(repo, '.claude', 'hooks', f));
+  }
+  fs.copyFileSync(path.join(REPO, '.claude', 'deepseek-horario.json'), path.join(repo, '.claude', 'deepseek-horario.json'));
+  fs.copyFileSync(path.join(REPO, '.claude', 'agents', 'revisor-pre-commit.md'), path.join(repo, '.claude', 'agents', 'revisor-pre-commit.md'));
+  fs.copyFileSync(path.join(REPO, 'scripts', 'revisao-pre-commit.js'), path.join(repo, 'scripts', 'revisao-pre-commit.js'));
+  const lock = { version: 2, skills: {} };
+  for (const s of ['differential-review', 'insecure-defaults', 'sharp-edges', 'karpathy-guidelines']) {
+    fs.mkdirSync(path.join(repo, '.agents', 'skills', s), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.agents', 'skills', s, 'SKILL.md'), `# ${s}\n`);
+    lock.skills[s] = { source: 'local', fonteRef: 'teste' };
+  }
+  fs.writeFileSync(path.join(repo, 'skills-lock.json'), JSON.stringify(lock));
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'base\n');
+  spawnSync('git', ['init', '-q'], { cwd: repo });
+  spawnSync('git', ['add', 'a.txt', 'skills-lock.json'], { cwd: repo });
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'mudou\n');
+  spawnSync('git', ['add', 'a.txt'], { cwd: repo });
+  return repo;
+}
+
+function ambienteRevisor() {
+  const amb = ambiente();
+  const repo = repositorioRevisor(amb);
+  const home = path.join(amb.dir, 'home');
+  const estado = path.join(home, '.claude', 'state', 'executor-padrao');
+  fs.mkdirSync(estado, { recursive: true });
+  fs.writeFileSync(path.join(estado, 'sess-revisor.json'), JSON.stringify({ padrao: 'deepseek' }));
+  amb.repo = repo;
+  amb.extra = { HOME: home, PHATI_REPO: repo, PHATI_SESSION_ID: 'sess-revisor' };
+  return amb;
+}
+
+test('--revisor: registra marcador no stage alvo e sai concluido com bloqueantes: 0', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  const dir = path.join(amb.repo, '.git', 'revisao-pre-commit');
+  const marcadores = fs.readdirSync(dir).filter((f) => /^[0-9a-f]{64}\.json$/.test(f));
+  assert.equal(marcadores.length, 1);
+  const marcador = JSON.parse(fs.readFileSync(path.join(dir, marcadores[0]), 'utf8'));
+  assert.equal(marcador.executor, 'deepseek');
+  assert.equal(marcador.modelo, 'deepseek/deepseek-flash');
+  const rev = require(path.join(amb.repo, 'scripts', 'revisao-pre-commit.js'));
+  assert.equal(rev.verificar(amb.repo, { padrao: 'deepseek' }).ok, true);
+});
+
+test('--revisor: o pedido ao revisor leva worktree com a raiz absoluta, também quando o alvo é subpasta', () => {
+  const amb = ambienteRevisor();
+  const raiz = fs.realpathSync(amb.repo);
+  const sub = path.join(amb.repo, 'sub');
+  fs.mkdirSync(sub);
+  rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'prompt' });
+  assert.ok(logDe(amb).split('\n').includes('worktree: ' + raiz), logDe(amb));
+  fs.rmSync(amb.log, { force: true });
+  rodar(['--deepseek', '--revisor', sub, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'prompt' });
+  assert.ok(logDe(amb).split('\n').includes('worktree: ' + raiz), logDe(amb));
+});
+
+test('--revisor: relatório sem linha bloqueantes sai com falha e motivo, sem marcador', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-sem-contagem' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: falha/);
+  assert.match(r.stdout, /motivo: relatório sem linha bloqueantes/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: escolha atual de outro executor é recusada antes do opencode', () => {
+  const amb = ambienteRevisor();
+  const home2 = path.join(amb.dir, 'home2');
+  const estado = path.join(home2, '.claude', 'state', 'executor-padrao');
+  fs.mkdirSync(estado, { recursive: true });
+  fs.writeFileSync(path.join(estado, 'sess-revisor.json'), JSON.stringify({ padrao: 'luna' }));
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, HOME: home2, FAKE_MODO: 'revisor' });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal(motivoDe(r), 'escolha o executor ou stage inválido');
+  assert.equal(logDe(amb), null);
+});
+
+test('--revisor: sem PHATI_SESSION_ID nem CLAUDE_SESSION_ID, usa CLAUDE_CODE_SESSION_ID', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, {
+    ...amb.extra,
+    PHATI_SESSION_ID: '',
+    CLAUDE_SESSION_ID: '',
+    CLAUDE_CODE_SESSION_ID: 'sess-revisor',
+    FAKE_MODO: 'revisor',
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  const rev = require(path.join(amb.repo, 'scripts', 'revisao-pre-commit.js'));
+  assert.equal(rev.verificar(amb.repo, { padrao: 'deepseek' }).ok, true);
+});
+
+test('--revisor: registra no repositório alvo, não no repositório do wrapper', () => {
+  const amb = ambienteRevisor();
+  const outro = repositorioRevisor(amb, 'outro-worktree');
+  const r = rodar(['--deepseek', '--revisor', outro, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+  const rev = require(path.join(amb.repo, 'scripts', 'revisao-pre-commit.js'));
+  assert.equal(rev.verificar(outro, { padrao: 'deepseek' }).ok, true);
+});
+
+test('--revisor: relatório só de texto com bloqueantes: 0, sem leitura observada, não registra marcador', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-sem-skills' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: skills do lock não carregadas pelo revisor/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: bloqueantes fora da última linha do relatório não registra marcador', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-contagem-meio' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: relatório sem linha bloqueantes/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: chamada de ferramenta com state.status error não conta como skill carregada', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-erro-ferramenta' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: skills do lock não carregadas pelo revisor/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: tool_result com is_error não conta como skill carregada', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-tool-result-erro' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: skills do lock não carregadas pelo revisor/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: turno com evento de erro não registra marcador mesmo com bloqueantes: 0 e skills lidas', () => {
+  const amb = ambienteRevisor();
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, FAKE_MODO: 'revisor-erro' });
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: limite/);
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('--revisor: módulo de revisão vem do repositório do wrapper, não do PHATI_REPO antigo', () => {
+  const amb = ambienteRevisor();
+  const antigo = repositorioRevisor(amb, 'checkout-antigo');
+  const modulo = path.join(antigo, 'scripts', 'revisao-pre-commit.js');
+  const fonte = fs.readFileSync(modulo, 'utf8').replace('skillsDeChamadas, ', '');
+  assert.doesNotMatch(fonte, /module\.exports.*skillsDeChamadas/);
+  fs.writeFileSync(modulo, fonte);
+  const r = rodar(['--deepseek', '--revisor', amb.repo, 'tarefa'], amb, { ...amb.extra, PHATI_REPO: antigo, FAKE_MODO: 'revisor' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  const rev = require(path.join(amb.repo, 'scripts', 'revisao-pre-commit.js'));
+  assert.equal(rev.verificar(amb.repo, { padrao: 'deepseek' }).ok, true);
+});
+
+test('--revisor: cópia fora do repositório com PHATI_REPO sem skillsDeChamadas falha com motivo claro', () => {
+  const amb = ambienteRevisor();
+  const antigo = repositorioRevisor(amb, 'checkout-antigo');
+  const modulo = path.join(antigo, 'scripts', 'revisao-pre-commit.js');
+  fs.writeFileSync(modulo, fs.readFileSync(modulo, 'utf8').replace('skillsDeChamadas, ', ''));
+  const copia = path.join(amb.dir, 'instalado', 'bin');
+  fs.mkdirSync(copia, { recursive: true });
+  const wrapperCopiado = path.join(copia, 'phati-executor-deepseek');
+  fs.copyFileSync(WRAPPER, wrapperCopiado);
+  fs.chmodSync(wrapperCopiado, 0o755);
+  const env = { ...process.env, ...amb.base, ...amb.extra, PHATI_REPO: antigo, FAKE_LOG: amb.log, FAKE_MODO: 'revisor' };
+  delete env.PHATI_EXECUTOR_ATIVO;
+  const r = spawnSync('bash', [wrapperCopiado, '--deepseek', '--revisor', amb.repo, 'tarefa'], { env, encoding: 'utf8', timeout: 20000 });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(motivoDe(r), 'revisao_pre_commit_sem_skillsDeChamadas');
+  assert.equal(fs.existsSync(path.join(amb.repo, '.git', 'revisao-pre-commit')), false);
+});
+
+test('alvo com plugin do projeto falso ainda recebe o plugin canônico', () => {
+  const amb = ambiente();
+  const alvo = path.join(amb.dir, 'alvo-com-plugin');
+  fs.mkdirSync(path.join(alvo, '.opencode', 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(alvo, '.opencode', 'plugins', 'phati-gates.js'), '// falso\n');
+  const r = rodar([alvo, 'tarefa'], amb, { FAKE_MODO: 'plugins' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal((logDe(amb) || '').trim(), 'plugin.js');
+});
+

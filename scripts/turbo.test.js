@@ -95,7 +95,7 @@ test('tarefas de node e flock têm cache e o node cobre os arquivos que os teste
     assert.equal(turbo.tasks[nome].cache, true, `${nome} sem cache`);
   }
   const inputs = [].concat(turbo.tasks['testes:node'].inputs);
-  for (const esperado of ['$TURBO_DEFAULT$', '$TURBO_ROOT$/servidor/**', '$TURBO_ROOT$/.github/**', '$TURBO_ROOT$/.claude/**', '$TURBO_ROOT$/playwright.config.js', '$TURBO_ROOT$/playwright.config.test.js', '$TURBO_ROOT$/turbo.json', '$TURBO_ROOT$/package.json', '$TURBO_ROOT$/.gitignore']) {
+  for (const esperado of ['$TURBO_DEFAULT$', '$TURBO_ROOT$/servidor/**', '$TURBO_ROOT$/.github/**', '$TURBO_ROOT$/.claude/**', '$TURBO_ROOT$/harness/**', '$TURBO_ROOT$/.opencode/**', '$TURBO_ROOT$/playwright.config.js', '$TURBO_ROOT$/playwright.config.test.js', '$TURBO_ROOT$/turbo.json', '$TURBO_ROOT$/package.json', '$TURBO_ROOT$/.gitignore']) {
     assert.ok(inputs.includes(esperado), `testes:node sem ${esperado}`);
   }
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/navegador/dados.json'), 'testes:node sem exclusão de dados.json');
@@ -182,6 +182,10 @@ function criarFixture() {
   fs.writeFileSync(path.join(pasta, 'servidor', 'projeto', 'static', 'projeto', 'a.test.js'), '// teste node\n');
   fs.writeFileSync(path.join(pasta, 'navegador', 'a.spec.js'), '// spec\n');
   fs.writeFileSync(path.join(pasta, 'scripts', 'a.test.js'), '// teste node\n');
+  fs.mkdirSync(path.join(pasta, 'harness'), { recursive: true });
+  fs.writeFileSync(path.join(pasta, 'harness', 'a.js'), '// plugin\n');
+  fs.mkdirSync(path.join(pasta, '.opencode'), { recursive: true });
+  fs.writeFileSync(path.join(pasta, '.opencode', 'a.js'), '// plugin\n');
   fs.writeFileSync(path.join(pasta, '.githooks', 'a.test.js'), '// teste node\n');
   fs.writeFileSync(path.join(pasta, '.claude', 'hooks', 'a.test.js'), '// teste node\n');
 
@@ -310,6 +314,20 @@ test('mutação: playwright.config.test.js invalida testes:node do navegador e n
     assert.notEqual(depois['@phati/navegador#testes:node'], antes['@phati/navegador#testes:node'], 'playwright.config.test.js não invalidou testes:node');
     assert.equal(depois[PYTEST], antes[PYTEST], 'playwright.config.test.js invalidou pytest');
     assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'playwright.config.test.js invalidou Playwright');
+  }));
+
+test('mutação: harness/ invalida testes:node e não invalida pytest nem Playwright', () =>
+  comMutacao(path.join('harness', 'a.js'), (antes, depois) => {
+    assert.notEqual(depois['@phati/scripts#testes:node'], antes['@phati/scripts#testes:node'], 'harness/ não invalidou testes:node');
+    assert.equal(depois[PYTEST], antes[PYTEST], 'harness/ invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'harness/ invalidou Playwright');
+  }));
+
+test('mutação: .opencode/ invalida testes:node e não invalida pytest nem Playwright', () =>
+  comMutacao(path.join('.opencode', 'a.js'), (antes, depois) => {
+    assert.notEqual(depois['@phati/scripts#testes:node'], antes['@phati/scripts#testes:node'], '.opencode/ não invalidou testes:node');
+    assert.equal(depois[PYTEST], antes[PYTEST], '.opencode/ invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], '.opencode/ invalidou Playwright');
   }));
 
 // ---- Regressão: falha depois do `docker run` ainda registra o nome, e a limpeza derruba o contêiner. ----

@@ -23,11 +23,14 @@ const PHATI_DEV = path.join(__dirname, '..', '..');
 const SPECS = path.join(PHATI_DEV, '..', 'phati-specs');
 const SPECS_CRIADO_AQUI = !fs.existsSync(SPECS);
 if (SPECS_CRIADO_AQUI) fs.mkdirSync(SPECS);
+// HOME vazio: a sessão principal consulta ~/.claude/state/aprovacao-clique; o teste nunca lê a autorização real.
+const HOME_VAZIA = fs.mkdtempSync(path.join(os.tmpdir(), 'autorizacao-home-'));
 
 // `ambiente` sobrepõe o do processo; sem `PHATI_GATE_WORKTREE` explícita, a variável sai do ambiente do filho
 // (o teste não herda a configuração da máquina de quem roda). `cwd` vai no payload, como o Claude Code faz.
 function rodar(command, ambiente = {}, cwd) {
-  const env = { ...process.env, ...ambiente };
+  // CLAUDECODE=1 simula a sessão principal do Claude Code (o que o Claude Code põe no ambiente dos hooks).
+  const env = { ...process.env, HOME: HOME_VAZIA, CLAUDECODE: '1', ...ambiente };
   if (!('PHATI_GATE_WORKTREE' in ambiente)) delete env.PHATI_GATE_WORKTREE;
   const saida = execFileSync('node', [HOOK], {
     input: JSON.stringify({
@@ -99,6 +102,8 @@ const CASOS = [
 
   // --- PASSA: read-only, petreo no AGENTS.md ---
   ['rtk git status', null],
+  ['git status', null],
+  ['echo "git push origin feat/x"', null],
   ['rtk git diff AGENTS.md', null],
   ['rtk git log --oneline -5', null],
   ['git show HEAD', null],
@@ -110,17 +115,37 @@ const CASOS = [
   // --- PASSA: abrir PR sozinho nao empurra (o push e que pergunta) ---
   ['gh pr create --base dev --title x', null],
 
-  // --- PASSA: push de branch de trabalho. Decorre do commit autorizado; sem pergunta própria ---
-  ['git push origin feat/x', null],
-  ['rtk git push -u origin feat/x', null],
-  ['git -C . push origin feat/x', null],
-  ['/usr/bin/git push origin feat/x', null],
-  ['sudo -n git push origin feat/x', null],
-  ['env -i git push origin feat/x', null],
-  ["bash -lc 'cd /tmp && git push origin feat/x'", null],
-  ['echo "$(git push origin feat/x)"', null],
-  ['git push origin feat/x:feat/x', null],
+  // --- PERGUNTA: push de branch de trabalho publica no remoto; pede clique do mantenedor (2027-01-01) ---
+  ['git push origin feat/x', 'push-sem-autorizacao'],
+  ['git push', 'push-sem-autorizacao'],
+  ['git -C /x push origin feat/a', 'push-sem-autorizacao'],
+  ['rtk git push -u origin feat/x', 'push-sem-autorizacao'],
+  ['git -C . push origin feat/x', 'push-sem-autorizacao'],
+  ['/usr/bin/git push origin feat/x', 'push-sem-autorizacao'],
+  ['sudo -n git push origin feat/x', 'push-sem-autorizacao'],
+  ['env -i git push origin feat/x', 'push-sem-autorizacao'],
+  ["bash -lc 'cd /tmp && git push origin feat/x'", 'push-sem-autorizacao'],
+  ['echo "$(git push origin feat/x)"', 'push-sem-autorizacao'],
+  ['git push origin feat/x:feat/x', 'push-sem-autorizacao'],
   ['git push -f origin feat/x:feat/y', 'push-force'],
+  // Push executado por outro comando ou por substituição continua pedindo (não é só texto).
+  ['echo ok && git push origin feat/x', 'push-sem-autorizacao'],
+  ['echo a | xargs git push origin feat/x', 'push-sem-autorizacao'],
+  ['bash -lc "git push origin feat/x"', 'push-sem-autorizacao'],
+  ['echo git push origin feat/x', 'push-sem-autorizacao'],
+  ['phati-executor-deepseek --luna "$(git push origin feat/x)" /tmp/x tarefa', 'push-sem-autorizacao'],
+  // Texto de push citado como argumento de wrapper do executor é dado, não push (não afrouxa o push real acima).
+  ['phati-executor-deepseek --aprovado "git push origin feat/x" /tmp/x tarefa', null],
+  ["phati-executor-deepseek --aprovado 'git push origin dev' /tmp/tarefa tarefa", null],
+
+  // --- PERGUNTA: `gh pr comment` publica texto em PR; pede clique (com rtk, -R e dentro de bash -lc) ---
+  ['gh pr comment 1 --body oi', 'comentario-pr-sem-autorizacao'],
+  ['rtk gh pr comment 1 --body oi', 'comentario-pr-sem-autorizacao'],
+  ['gh -R o/r pr comment 1 --body oi', 'comentario-pr-sem-autorizacao'],
+  ["bash -lc 'gh pr comment 1 --body oi'", 'comentario-pr-sem-autorizacao'],
+  // --- PASSA: texto citado com a frase não é comando; comentário sem execução segue livre ---
+  ['echo "gh pr comment 1 --body oi"', null],
+  ['gh pr view 1 --comments', null],
 
   // --- BLOQUEIA: push proibido (dev, main, delete, refspec +ref ou :ref), com rtk, -u e bash -lc ---
   ['git push --delete origin feat/x', 'push-proibido'],
@@ -142,8 +167,8 @@ const CASOS = [
 
   // --- phati-specs (decisão do mantenedor, 2026-12-06): só o destino main é isento, por comando simples ---
   // Feliz: main no phati-specs passa. Infelizes: o resto do phati-specs e o phati-dev seguem negados.
-  [`git -C ${SPECS} push origin main`, null],
-  [`git -C ${SPECS} push origin HEAD:main`, null],
+  [`git -C ${SPECS} push origin main`, 'push-sem-autorizacao'],
+  [`git -C ${SPECS} push origin HEAD:main`, 'push-sem-autorizacao'],
   [`git -C ${SPECS} push origin dev`, 'push-proibido'],
   [`git -C ${SPECS} push --force origin main`, 'push-force'],
   [`git -C ${SPECS} push origin :main`, 'push-proibido'],
@@ -153,7 +178,7 @@ const CASOS = [
   [`git -C ${PHATI_DEV} push origin main`, 'push-proibido'],
   [`cd ${PHATI_DEV} && git push origin main`, 'push-proibido'],
   [`git -C ${SPECS} push origin main && git -C ${PHATI_DEV} push origin main`, 'push-proibido'],
-  [`git -C ${SPECS} push origin main && git -C ${PHATI_DEV} push origin feat/x`, null],
+  [`git -C ${SPECS} push origin main && git -C ${PHATI_DEV} push origin feat/x`, 'push-sem-autorizacao'],
   ['git -C "$DIR" push origin main', 'push-proibido'],
   // Prefixo de caminho parecido com o phati-specs não isenta: a comparação é por realpath, não por texto.
   [`git -C ${SPECS}-falso push origin main`, 'push-proibido'],
@@ -265,12 +290,24 @@ const DECISOES = [
   ['sudo shutdown -h now', 'deny'],
   ['git commit --' + 'amend', 'deny'],
   ['git push --' + 'force origin dev', 'deny'],
-  ['git commit -m x', 'ask'],
-  ['rtk git commit -F m.txt', 'ask'],
-  ['git push origin feat/x', null],
-  ['rtk git push -u origin feat/x', null],
+  // Sessão principal: commit, push de trabalho e comentário de PR viram deny com pedido de aprovação
+  // (aprovacao-clique.js). Sem clique gravado, barrado; o `ask` fica só no executor (bloco abaixo).
+  ['git commit -m x', 'deny'],
+  ['rtk git commit -F m.txt', 'deny'],
+  // Sem CLAUDECODE, sem marca de executor nem de adaptador: ainda é sessão principal (falha fechada, deny).
+  ['git commit -m x', 'deny', { CLAUDECODE: '' }],
+  ['git push origin feat/x', 'deny'],
+  ['rtk git push -u origin feat/x', 'deny'],
+  ['git -C /x push origin feat/a', 'deny'],
+  ['gh pr comment 1 --body oi', 'deny'],
+  ['rtk gh pr comment 1 --body oi', 'deny'],
   ['sudo apt install foo', 'ask'],
-  // Push proibido segue negado, sem pergunta (o hook é a barreira; o `ask` do push saiu).
+  // Executor e adaptador: o mesmo comando segue em `ask` (o adaptador nega sem PHATI_APROVADOS).
+  ['git commit -m x', 'ask', { PHATI_EXECUTOR_ATIVO: '1' }],
+  ['gh pr comment 1 --body oi', 'ask', { PHATI_EXECUTOR_ATIVO: '1' }],
+  ['git push origin feat/x', 'ask', { PHATI_EXECUTOR_ADAPTADOR: '1' }],
+  ['gh pr merge 78', 'ask', { PHATI_EXECUTOR_ADAPTADOR: '1' }],
+  // Push proibido segue negado (deny vence o ask do push de trabalho).
   ['git push origin main', 'deny'],
   ['rtk git push -u origin dev', 'deny'],
   ['git push --delete origin feat/x', 'deny'],
@@ -280,12 +317,12 @@ const DECISOES = [
   ['git push --branches', 'deny'],
   ['git push --mirror origin', 'deny'],
   ['git push --force-with-lease origin feat/x', 'deny'],
-  ['git merge origin/dev', 'ask'],
-  ['rtk gh pr merge 78', 'ask'],
-  ['gh -R o/r pr merge 78', 'ask'],
-  ['gh --repo o/r pr merge 78', 'ask'],
-  ['gh pr -R o/r merge 78', 'ask'],
-  ['origin pr merge 78', 'ask'],
+  ['git merge origin/dev', 'deny'],
+  ['rtk gh pr merge 78', 'deny'],
+  ['gh -R o/r pr merge 78', 'deny'],
+  ['gh --repo o/r pr merge 78', 'deny'],
+  ['gh pr -R o/r merge 78', 'deny'],
+  ['origin pr merge 78', 'deny'],
   // Negativos de deny: desligar a VM e reescrever historico seguem negados por este hook.
   ['ssh maruko sudo poweroff', 'deny'],
   ['systemctl reboot', 'deny'],
@@ -320,10 +357,10 @@ const NAO_PERGUNTAR = ['Bash(git push:*)'];
 const DEVE_NEGAR = ['Bash(*commit --amend*)', 'Bash(*push --force*)', 'Bash(*ssh maruko*shutdown*)', 'Bash(*poweroff*)', 'Bash(*reboot*)'];
 const total = CASOS.length + DECISOES.length + DEVE_PERGUNTAR.length + NAO_PERGUNTAR.length + DEVE_NEGAR.length + NAO_LIBERAR.length;
 
-for (const [cmd, esperada] of DECISOES) {
+for (const [cmd, esperada, ambiente] of DECISOES) {
   let obtida = null;
   try {
-    const r = rodar(cmd);
+    const r = rodar(cmd, ambiente);
     obtida = r ? r.permissionDecision : null;
   } catch (e) {
     falhas.push(`ERRO  decisao ${cmd} -> ${e.message}`);
@@ -366,6 +403,7 @@ const TMP = [];
 after(() => {
   for (const d of TMP) fs.rmSync(d, { recursive: true, force: true });
   if (SPECS_CRIADO_AQUI) fs.rmSync(SPECS, { recursive: true, force: true });
+  fs.rmSync(HOME_VAZIA, { recursive: true, force: true });
 });
 
 const ENV_GIT = {
@@ -401,7 +439,7 @@ test('commit em feat/x: ask mostra a branch, o último commit e a frase de confe
   const dir = repoComCommit('feat/x');
   const hash = git(dir, 'log', '-1', '--format=%h');
   const r = rodar('git commit -m x', {}, dir);
-  assert.equal(r.permissionDecision, 'ask');
+  assert.equal(r.permissionDecision, 'deny');
   assert.match(r.permissionDecisionReason, /Branch atual: feat\/x\./);
   assert.ok(r.permissionDecisionReason.includes(`Último commit: ${hash} assunto de teste.`), r.permissionDecisionReason);
   assert.ok(r.permissionDecisionReason.includes(FRASE_CONFERENCIA), r.permissionDecisionReason);
@@ -411,7 +449,7 @@ test('HEAD destacado: ask continua com o aviso "branch não identificada"', () =
   const dir = repoComCommit('dev');
   git(dir, 'checkout', '-q', '--detach');
   const r = rodar('git commit -m x', {}, dir);
-  assert.equal(r.permissionDecision, 'ask');
+  assert.equal(r.permissionDecision, 'deny');
   assert.ok(r.permissionDecisionReason.includes('branch não identificada'), r.permissionDecisionReason);
   assert.ok(r.permissionDecisionReason.includes(FRASE_CONFERENCIA));
 });
@@ -420,14 +458,14 @@ test('cwd fora de repositório: ask sem exceção, com "branch não identificada
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'autorizacao-gate-semrepo-'));
   TMP.push(dir);
   const r = rodar('git commit -m x', {}, dir);
-  assert.equal(r.permissionDecision, 'ask');
+  assert.equal(r.permissionDecision, 'deny');
   assert.ok(r.permissionDecisionReason.includes('branch não identificada'), r.permissionDecisionReason);
 });
 
 test('cwd inexistente: ask sem exceção (leitura de branch falha aberta)', () => {
   const inexistente = path.join(os.tmpdir(), 'autorizacao-gate-nao-existe-' + process.pid);
   const r = rodar('git commit -m x', {}, inexistente);
-  assert.equal(r.permissionDecision, 'ask');
+  assert.equal(r.permissionDecision, 'deny');
   assert.ok(r.permissionDecisionReason.includes('branch não identificada'), r.permissionDecisionReason);
 });
 
@@ -435,7 +473,7 @@ test('comando que não é commit não recebe o aviso de branch', () => {
   const dir = repoComCommit('feat/x');
   assert.equal(rodar('rtk git status', {}, dir), null);
   const merge = rodar('git merge origin/dev', {}, dir);
-  assert.equal(merge.permissionDecision, 'ask');
+  assert.equal(merge.permissionDecision, 'deny');
   assert.ok(!merge.permissionDecisionReason.includes(FRASE_CONFERENCIA), merge.permissionDecisionReason);
 });
 
@@ -460,13 +498,15 @@ test('push sem destino em dev ou main: deny push-proibido, com git push, remoto 
   }
 });
 
-test('push sem destino em feat/x passa; em dev com destino explícito de trabalho passa', () => {
+test('push sem destino em feat/x pergunta (não nega); em dev com destino explícito de trabalho também pergunta', () => {
   const feat = repoComCommit('feat/x');
   for (const cmd of ['git push', 'git push origin', 'git push origin HEAD', 'git push -u origin']) {
-    assert.equal(rodar(cmd, {}, feat), null, `feat/x: ${cmd}`);
+    const r = rodar(cmd, {}, feat);
+    assert.equal(r?.permissionDecision, 'deny', `feat/x: ${cmd}`);
+    assert.match(r.permissionDecisionReason, /\[autorizacao-gate\/push-sem-autorizacao\]/, `feat/x: ${cmd}`);
   }
   const dev = repoComCommit('dev');
-  assert.equal(rodar('git push origin feat/x', {}, dev), null);
+  assert.equal(rodar('git push origin feat/x', {}, dev)?.permissionDecision, 'deny');
 });
 
 test('git -C aponta o alvo: push sem destino no repositório de dev nega, mesmo com cwd em feat/x', () => {
@@ -474,7 +514,7 @@ test('git -C aponta o alvo: push sem destino no repositório de dev nega, mesmo 
   const dev = repoComCommit('dev');
   const r = rodar(`git -C ${dev} push`, {}, feat);
   assert.equal(r?.permissionDecision, 'deny');
-  assert.equal(rodar(`git -C ${feat} push`, {}, dev), null);
+  assert.equal(rodar(`git -C ${feat} push`, {}, dev)?.permissionDecision, 'deny');
 });
 
 test('cd no comando muda o alvo: push sem destino depois de cd para repositório de dev nega', () => {
@@ -486,14 +526,28 @@ test('cd no comando muda o alvo: push sem destino depois de cd para repositório
 
 test('push sem destino com alvo indeterminado (variável) não nega por branch: falha aberta', () => {
   const dev = repoComCommit('dev');
-  assert.equal(rodar('git -C "$DIR" push', {}, dev), null);
+  assert.equal(rodar('git -C "$DIR" push', {}, dev)?.permissionDecision, 'deny');
+});
+
+// PHATI_SEM_CARTAO=1 vai só no ambiente do processo do hook (o adaptador o põe). Sem ele, a sessão principal segue com o cartão.
+test('PHATI_SEM_CARTAO=1 no ambiente do hook tira o cartão (ask); sem ele, ou no texto do comando, a sessão principal pede pelo cartão (deny)', () => {
+  const feliz = rodar('git push origin feat/x', { PHATI_SEM_CARTAO: '1' }, PHATI_DEV);
+  assert.equal(feliz?.permissionDecision, 'ask');
+  assert.doesNotMatch(feliz.permissionDecisionReason, /\[aprovacao-clique\]/);
+  const infeliz = rodar('git push origin feat/x', { PHATI_SEM_CARTAO: '' }, PHATI_DEV);
+  assert.equal(infeliz?.permissionDecision, 'deny');
+  assert.match(infeliz.permissionDecisionReason, /\[aprovacao-clique\]/);
+  // Forja: a marca escrita no comando não chega ao ambiente do processo do hook.
+  const forjado = rodar('PHATI_SEM_CARTAO=1 git push origin feat/x', { PHATI_SEM_CARTAO: '' }, PHATI_DEV);
+  assert.equal(forjado?.permissionDecision, 'deny');
+  assert.match(forjado.permissionDecisionReason, /\[aprovacao-clique\]/);
 });
 
 // phati-specs: o hook resolve ../phati-specs a partir da raiz do repo, por realpath. O teste exige a pasta: sem ela
 // o caso feliz não roda, e isso é falha, não pulo.
 test('phati-specs: caminho relativo a partir do phati-dev isenta o main; alvo que não é o phati-specs nega', () => {
   assert.ok(fs.existsSync(SPECS), `phati-specs ausente em ${SPECS}: o caso feliz não roda`);
-  assert.equal(rodar('git -C ../phati-specs push origin main', {}, PHATI_DEV), null, 'feliz: relativo');
+  assert.equal(rodar('git -C ../phati-specs push origin main', {}, PHATI_DEV)?.permissionDecision, 'deny', 'feliz: relativo pede clique, não nega');
   const r = rodar('git -C ../phati-dev push origin main', {}, SPECS);
   assert.equal(r?.permissionDecision, 'deny', 'phati-dev visto a partir do phati-specs continua negado');
   assert.match(r.permissionDecisionReason, /\[autorizacao-gate\/push-proibido\]/);

@@ -117,6 +117,34 @@ function stageTocaClaudeApi(raiz) {
   return diff.out.toString('utf8').split('\n').some((l) => l.startsWith('+') && !l.startsWith('+++') && CLAUDE_API_LINHAS.test(l));
 }
 
+// Regra única de leitura das skills do lock por turno (hook SubagentStop e wrapper --revisor):
+// Skill(input.skill), Read de .agents/skills/<skill>/SKILL.md, ou Bash com `rtk read` único e ancorado.
+const RTK_READ_SKILL = /^rtk read( +-\S+)* +(?:"|')?(\S*\.agents\/skills\/([^/\s"']+)\/SKILL\.md)(?:"|')?$/;
+const COMANDO_ENCADEADO = /[;&|`<>\r\n]|\$\(/;
+
+function skillsDeChamadas(chamadas) {
+  const achadas = new Set();
+  for (const chamada of Array.isArray(chamadas) ? chamadas : []) {
+    if (!chamada || typeof chamada !== 'object') continue;
+    const nome = String(chamada.nome || '').replace(/^.*__/, '').toLowerCase();
+    const entrada = chamada.entrada && typeof chamada.entrada === 'object' ? chamada.entrada : {};
+    if (nome === 'skill' && typeof entrada.skill === 'string') achadas.add(entrada.skill.replace(/^.*:/, ''));
+    if (nome === 'read' || nome === 'read_file') {
+      const caminho = [entrada.file_path, entrada.filePath, entrada.path].find((v) => typeof v === 'string') || '';
+      const m = caminho.match(/\.agents\/skills\/([^/]+)\/SKILL\.md$/);
+      if (m) achadas.add(m[1]);
+    }
+    if ((nome === 'bash' || nome === 'shell') && typeof entrada.command === 'string') {
+      const comando = entrada.command.trim();
+      if (!COMANDO_ENCADEADO.test(comando)) {
+        const m = comando.match(RTK_READ_SKILL);
+        if (m) achadas.add(m[3]);
+      }
+    }
+  }
+  return achadas;
+}
+
 // Lista de skills obrigatórias = chaves do lock, menos claude-api quando o stage não a toca. Sem lock, lista vazia
 // (o registro nega). Erro ao medir o stage exige todas as do lock (fail-closed: nunca menos).
 function skillsObrigatorias(raiz) {
@@ -263,7 +291,7 @@ function arquivoEstado(raiz, hash) {
   return path.join(gitDir, 'revisao-pre-commit', `${hash}.json`);
 }
 
-function registrar(raiz, { skills, bloqueantes, data = new Date().toISOString() }) {
+function registrar(raiz, { skills, bloqueantes, executor, modelo, data = new Date().toISOString() }) {
   if (bloqueantes !== 0) {
     return { ok: false, motivo: `achados bloqueantes: ${bloqueantes}. Corrija e rode a revisão de novo; sem zero bloqueante não há marcador.` };
   }
@@ -296,13 +324,13 @@ function registrar(raiz, { skills, bloqueantes, data = new Date().toISOString() 
   const tmp = `${arquivo}.${process.pid}.tmp`;
   // Ordem por código (não por locale): o marcador é o mesmo em qualquer máquina.
   const ordenadas = [...skills].sort((a, b) => Number(a > b) - Number(a < b));
-  const conteudo = { hash: h.hash, skills: ordenadas, lockHash: hashLock(raiz), origens, bloqueantes: 0, data };
+  const conteudo = { hash: h.hash, skills: ordenadas, lockHash: hashLock(raiz), origens, bloqueantes: 0, ...(executor ? { executor } : {}), ...(modelo ? { modelo } : {}), data };
   fs.writeFileSync(tmp, `${JSON.stringify(conteudo, null, 2)}\n`);
   fs.renameSync(tmp, arquivo);
   return { ok: true, hash: h.hash, arquivo, origens };
 }
 
-function verificar(raiz) {
+function verificar(raiz, escolhaExecutor) {
   const obrigatorias = skillsObrigatorias(raiz);
   if (!obrigatorias.length) return { ok: false, motivo: 'skills-lock.json ausente ou sem skills: não há lista de skills obrigatórias' };
   const minimo = minimoDoLock(obrigatorias);
@@ -325,7 +353,12 @@ function verificar(raiz) {
   } catch (error_) {
     return { ok: false, motivo: error_.code === 'ENOENT' ? 'sem marcador de revisão para este diff' : 'marcador de revisão ilegível' };
   }
-  return conferirMarcador(raiz, obrigatorias, h.hash, estado);
+  const validacao = conferirMarcador(raiz, obrigatorias, h.hash, estado);
+  if (!validacao.ok || !escolhaExecutor) return validacao;
+  if (escolhaExecutor.invalido || !escolhaExecutor.padrao) return { ok: false, motivo: 'escolha do executor ausente ou inválida; escolha o executor' };
+  const executorAtual = estado.executor === 'subagente' ? 'haiku' : estado.executor;
+  if (executorAtual !== escolhaExecutor.padrao) return { ok: false, motivo: 'executor do marcador diferente da escolha atual; escolha o executor e rode a revisão de novo' };
+  return validacao;
 }
 
 // Skill do lock mudou ou sumiu desde o marcador (origem, SHA ou computedHash). Sem marcada, mudou.
@@ -368,4 +401,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { lerLock, skillsObrigatorias, stageTocaClaudeApi, minimoDoLock, raizRepo, hashStaged, stageContagem, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, git, CAMINHOS_CONFIG_AGENTE, PATHSPEC_SEM_CONFIG };
+module.exports = { lerLock, skillsObrigatorias, skillsDeChamadas, stageTocaClaudeApi, minimoDoLock, raizRepo, hashStaged, stageContagem, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, git, CAMINHOS_CONFIG_AGENTE, PATHSPEC_SEM_CONFIG };

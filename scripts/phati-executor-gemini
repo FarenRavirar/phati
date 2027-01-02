@@ -91,12 +91,14 @@ diretorio="$1"; prompt="$2"
 # Sem raiz, o padrão "$RAIZ_UBUNTU"/* casaria qualquer caminho: falha fechado antes.
 [[ -n "$RAIZ_UBUNTU" && "$RAIZ_UBUNTU" == /* ]] || falhar 3 indisponivel raiz_ausente
 [[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
-[[ -f "$PLUGIN" && ! -L "$PLUGIN" ]] || falhar 3 indisponivel plugin_ausente
 [[ -f "$PERFIL" && ! -L "$PERFIL" ]] || falhar 3 indisponivel perfil_ausente
 
 alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
 [[ -d "$alvo" ]] || falhar 2 entrada_invalida diretorio_invalido
 [[ "$alvo" == "$RAIZ_UBUNTU"/* ]] || falhar 2 entrada_invalida diretorio_fora_da_raiz
+
+# Plugin de gates: o canônico configurado é sempre exigido e copiado para o config temporário.
+[[ -f "$PLUGIN" && ! -L "$PLUGIN" ]] || falhar 3 indisponivel plugin_ausente
 
 TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phati-executor-gemini.XXXXXX")"
 chmod 700 -- "$TEMP_DIR"

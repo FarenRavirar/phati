@@ -93,6 +93,8 @@
         "$TURBO_ROOT$/.githooks/**",
         "$TURBO_ROOT$/.claude/**",
         "$TURBO_ROOT$/.agents/**",
+        "$TURBO_ROOT$/harness/**",
+        "$TURBO_ROOT$/.opencode/**",
         "$TURBO_ROOT$/scripts/**",
         "$TURBO_ROOT$/infra/vm/**",
         "$TURBO_ROOT$/navegador/**",

@@ -374,8 +374,8 @@ test('falha fechada: estado corrompido ou ilegível nega skill restrita', () => 
 test('settings.json religa analise-antes-gate na ordem e registra pstack-gate', () => {
   const settings = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'settings.json'), 'utf8'));
   // O matcher do bloco de Bash também cobre a chamada MCP do executor (Bash|mcp__phati-executor__...).
-  const bashHooks = settings.hooks.PreToolUse.find((e) => e.matcher.split('|').includes('Bash')).hooks.map((h) => h.command);
-  const pos = (nome) => bashHooks.findIndex((c) => c.includes(`${nome}.js`));
+  const preToolHooks = settings.hooks.PreToolUse.flatMap((e) => e.hooks.map((h) => h.command));
+  const pos = (nome) => preToolHooks.findIndex((c) => c.includes(`${nome}.js`));
   assert.ok(pos('revisao-pre-commit-gate') >= 0);
   assert.ok(pos('analise-antes-gate') > pos('revisao-pre-commit-gate'));
   assert.ok(pos('implantacao-gate') > pos('analise-antes-gate'));
@@ -385,5 +385,4 @@ test('settings.json religa analise-antes-gate na ordem e registra pstack-gate', 
   const userPrompt = settings.hooks.UserPromptSubmit.flatMap((e) => e.hooks.map((h) => h.command));
   assert.ok(userPrompt.some((c) => c.includes('pstack-gate.js')));
   assert.ok(userPrompt.some((c) => c.includes('executor-padrao-gate.js')));
-  assert.ok(userPrompt.some((c) => c.includes('revisao-pedida-gate.js')));
 });

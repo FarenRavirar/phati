@@ -1033,10 +1033,9 @@ const PERGUNTA_EXECUTOR_CHAT = 'Qual executor usar neste chat?';
 const ESCOLHA_GEMINI = 'Gemini';
 // Luna é o executor padrão (decisão do mantenedor, 2026-12-28); Haiku vira opção manual.
 const OPCOES_EXECUTOR_CHAT = {
-  'Luna (Recomendado)': 'luna',
-  Haiku: 'haiku',
+  Luna: 'luna',
   DeepSeek: 'deepseek',
-  [ESCOLHA_GEMINI]: null,
+  Haiku: 'haiku',
 };
 // Rótulo da resposta sem o sufixo de recomendação: "Luna (Recommended)" e "Luna (Recomendado)" são a mesma opção.
 const SUFIXO_RECOMENDADO = /\s*\((recomendado|recommended)\)\s*$/i;

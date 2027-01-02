@@ -12,6 +12,7 @@ const { spawnSync } = require('node:child_process');
 const HOOK = path.join(__dirname, 'revisao-pre-commit-gate.js');
 const LIB = path.join(__dirname, '..', '..', 'scripts', 'revisao-pre-commit.js');
 const { registrar, mudancaForaDoStage } = require(LIB);
+const executorGate = require('./executor-padrao-gate.js');
 // Nomes das skills do skills-lock de teste (fixture; o código lê a lista do lock).
 const TODAS = ['differential-review', 'insecure-defaults', 'sharp-edges', 'karpathy-guidelines'];
 
@@ -28,14 +29,16 @@ function escrever(nome, conteudo) {
 }
 
 function registrarMarcador() {
-  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0 });
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0, executor: 'deepseek', modelo: 'deepseek/deepseek-flash' });
   assert.equal(r.ok, true, `registrar falhou: ${r.motivo}`);
 }
 
 // Roda o hook com o comando dado; devolve { rc, negado, motivo } (negado = permissionDecision deny).
-function rodar(comando, cwd = raiz) {
-  const payload = JSON.stringify({ tool_name: 'Bash', tool_input: { command: comando }, cwd });
-  const r = spawnSync('node', [HOOK], { input: payload, encoding: 'utf8', env: { ...process.env, HOME: home } });
+function rodar(comando, cwd = raiz, envExtra = {}) {
+  const payload = JSON.stringify({ tool_name: 'Bash', tool_input: { command: comando }, cwd, session_id: 'sess-test' });
+  const base = { ...process.env, HOME: home };
+  delete base.PHATI_EXECUTOR_ATIVO;
+  const r = spawnSync('node', [HOOK], { input: payload, encoding: 'utf8', env: { ...base, ...envExtra } });
   const saida = (r.stdout || '').trim();
   if (!saida) return { rc: r.status, negado: false, motivo: '' };
   const json = JSON.parse(saida);
@@ -47,6 +50,8 @@ beforeEach(() => {
   raiz = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rpg-repo-')));
   home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rpg-home-')));
   git(['init', '-q']);
+  fs.mkdirSync(path.join(home, '.claude', 'state', 'executor-padrao'), { recursive: true });
+  fs.writeFileSync(executorGate.caminhoEstado(home, 'sess-test'), JSON.stringify({ padrao: 'deepseek' }));
   const lock = { version: 2, skills: {} };
   for (const s of TODAS) {
     fs.mkdirSync(path.join(raiz, '.agents', 'skills', s), { recursive: true });
@@ -79,6 +84,41 @@ test('feliz: git commit com marcador válido para o stage atual libera (sem saí
   registrarMarcador();
   const r = rodar('git commit -F -');
   assert.deepEqual(r, { rc: 0, negado: false, motivo: '' });
+});
+
+test('infeliz: marcador de outro executor que a escolha atual nega', () => {
+  escrever('a.txt', 'um\n'); git(['add', 'a.txt']); registrarMarcador();
+  fs.writeFileSync(executorGate.caminhoEstado(home, 'sess-test'), JSON.stringify({ padrao: 'luna' }));
+  const r = rodar('git commit -F -');
+  assert.equal(r.negado, true); assert.match(r.motivo, /diferente da escolha atual/);
+});
+
+test('infeliz: escolha ausente ou corrompida nega pedindo escolha do executor', () => {
+  escrever('a.txt', 'um\n'); git(['add', 'a.txt']); registrarMarcador();
+  fs.writeFileSync(executorGate.caminhoEstado(home, 'sess-test'), '{bad');
+  const r = rodar('git commit -F -');
+  assert.equal(r.negado, true); assert.match(r.motivo, /escolha o executor/);
+});
+
+test('feliz: executor ativo com marcador passa sem escolha do executor', () => {
+  escrever('a.txt', 'um\n'); git(['add', 'a.txt']); registrarMarcador();
+  fs.rmSync(executorGate.caminhoEstado(home, 'sess-test'));
+  const r = rodar('git commit -F -', raiz, { PHATI_EXECUTOR_ATIVO: '1' });
+  assert.deepEqual(r, { rc: 0, negado: false, motivo: '' });
+});
+
+test('infeliz: executor ativo sem marcador nega', () => {
+  escrever('a.txt', 'um\n'); git(['add', 'a.txt']);
+  const r = rodar('git commit -F -', raiz, { PHATI_EXECUTOR_ATIVO: '1' });
+  assert.equal(r.negado, true);
+  assert.match(r.motivo, /revisor-pre-commit/);
+});
+
+test('infeliz: sem a marca de executor ativo e sem escolha nega', () => {
+  escrever('a.txt', 'um\n'); git(['add', 'a.txt']); registrarMarcador();
+  fs.rmSync(executorGate.caminhoEstado(home, 'sess-test'));
+  const r = rodar('git commit -F -');
+  assert.equal(r.negado, true); assert.match(r.motivo, /escolha o executor/);
 });
 
 test('infeliz: diff mudou depois da revisão nega', () => {

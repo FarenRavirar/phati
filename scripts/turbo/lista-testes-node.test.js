@@ -89,4 +89,26 @@ test('CLI propaga o rc do node --test: teste que falha dá rc diferente de zero;
 test('lista real do repositório contém este teste', () => {
   const lista = listar(RAIZ);
   assert.ok(lista.includes('turbo/lista-testes-node.test.js'));
+  assert.ok(lista.includes('../harness/opencode-deepseek/plugin-gates.test.js'));
+  assert.ok(lista.includes('../.opencode/tests/phati-gates.test.js'));
+});
+
+test('inclui testes de harness/ e .opencode/ e mantém os de scripts/', () => {
+  const raiz = raizTemporaria();
+  try {
+    fs.mkdirSync(path.join(raiz, 'harness', 'opencode-deepseek'), { recursive: true });
+    fs.writeFileSync(path.join(raiz, 'harness', 'opencode-deepseek', 'plugin-gates.test.js'), '');
+    fs.writeFileSync(path.join(raiz, 'harness', 'opencode-deepseek', 'plugin-gates.js'), '');
+    fs.mkdirSync(path.join(raiz, '.opencode', 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(raiz, '.opencode', 'tests', 'phati-gates.test.js'), '');
+    assert.deepEqual(listar(raiz), [
+      '../.opencode/tests/phati-gates.test.js',
+      '../harness/opencode-deepseek/plugin-gates.test.js',
+      'a.test.js',
+      'b.test.js',
+      'turbo/c.test.js',
+    ]);
+  } finally {
+    fs.rmSync(raiz, { recursive: true, force: true });
+  }
 });
