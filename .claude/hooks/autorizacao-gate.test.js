@@ -162,6 +162,12 @@ const CASOS = [
   ['git push --mirror origin', 'push-proibido'],
   ['rtk git push --all', 'push-proibido'],
   ['git push --force-with-lease origin feat/x', 'push-force'],
+  // Opções curtas agrupadas: `-f` (force) e `-d` (delete) escondidos em `-fu` e `-ud` não escapam.
+  ['git push -fu origin feat/x', 'push-force'],
+  ['git push -ud origin feat/x', 'push-proibido'],
+  // xargs executa o texto que recebe: o push protegido dentro dele é negado.
+  ['echo a | xargs git push origin dev', 'push-proibido'],
+  ['echo a | xargs -n1 git push --delete origin feat/x', 'push-proibido'],
 
   // --- phati-specs (decisão do mantenedor, 2026-12-06): só o destino main é isento, por comando simples ---
   // Feliz: main no phati-specs passa. Infelizes: o resto do phati-specs e o phati-dev seguem negados.
@@ -524,9 +530,38 @@ test('cd no comando muda o alvo: push sem destino depois de cd para repositório
   assert.equal(r?.permissionDecision, 'deny');
 });
 
-test('push sem destino com alvo indeterminado (variável) passa: sem regra de branch, falha aberta', () => {
-  const dev = repoComCommit('dev');
-  assert.equal(rodar('git -C "$DIR" push', {}, dev), null);
+// Push sem destino cujo alvo não se determina pode cair em dev ou main: nega (fail-closed, como o branch-gate).
+test('push sem destino com alvo indeterminado (variável) nega: não se sabe o repositório de destino', () => {
+  const feat = repoComCommit('feat/x');
+  const r = rodar('git -C "$DIR" push', {}, feat);
+  assert.equal(r?.permissionDecision, 'deny');
+  assert.match(r.permissionDecisionReason, /\[autorizacao-gate\/push-proibido\]/);
+});
+
+// Destino efetivo do push sem destino: refspec configurado (remote.<r>.push), push.default=matching e
+// upstream apontando para dev/main. O nome da branch local não basta para decidir.
+test('push sem destino com destino configurado para dev ou main nega, mesmo a partir de feat/x', () => {
+  const casos = [
+    ['remote.origin.push', 'refs/heads/feat/x:refs/heads/main'],
+    ['push.default', 'matching'],
+  ];
+  for (const [chave, valor] of casos) {
+    const dir = repoComCommit('feat/x');
+    git(dir, 'config', chave, valor);
+    const r = rodar('git push', {}, dir);
+    assert.equal(r?.permissionDecision, 'deny', `${chave}=${valor}`);
+    assert.match(r.permissionDecisionReason, /\[autorizacao-gate\/push-proibido\]/, `${chave}=${valor}`);
+  }
+  const upstream = repoComCommit('feat/x');
+  git(upstream, 'remote', 'add', 'origin', '/nao-existe-remoto');
+  git(upstream, 'config', 'push.default', 'upstream');
+  git(upstream, 'config', 'branch.feat/x.remote', 'origin');
+  git(upstream, 'config', 'branch.feat/x.merge', 'refs/heads/dev');
+  const r = rodar('git push', {}, upstream);
+  assert.equal(r?.permissionDecision, 'deny', 'upstream=dev');
+  assert.match(r.permissionDecisionReason, /\[autorizacao-gate\/push-proibido\]/, 'upstream=dev');
+  // Sem nada configurado, o push de feat/x segue passando (a regra não nega trabalho comum).
+  assert.equal(rodar('git push', {}, repoComCommit('feat/x')), null);
 });
 
 // PHATI_SEM_CARTAO=1 vai só no ambiente do processo do hook (o adaptador o põe). Sem ele, a sessão principal segue com o cartão.

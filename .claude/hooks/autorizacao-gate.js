@@ -117,6 +117,9 @@ function canonico(texto) {
 // Branches protegidas pelo AGENTS.md §Git: nada se empurra direto para elas.
 const BRANCHES_PROTEGIDAS = new Set(['dev', 'main']);
 
+// Opção curta de push que força (-f) ou apaga (-d), sozinha ou agrupada (-fu, -ud): o git lê o grupo inteiro.
+const CURTA_PROIBIDA = /^-[a-zA-Z]*[df]/;
+
 // Lê os argumentos de cada `git push` do texto canônico (um trecho por comando simples).
 // Nega: --all/--branches/--mirror (alcançam dev/main), --delete/-d, refspec `:ref` (delete), refspec `+ref`
 // (force) e destino dev/main, inclusive `HEAD:main` e `refs/heads/dev`. Argumento que não é refspec (remote, -u) passa.
@@ -128,7 +131,7 @@ function pushProibido(alvo) {
     return t.slice(i + 2).some((arg) => {
       // `--all`/`--branches` empurram toda ref/head e `--mirror`, todo o repositório: alcançam dev/main.
       if (arg === '--all' || arg === '--branches' || arg === '--mirror') return true;
-      if (arg === '--delete' || arg === '-d' || arg.startsWith(':') || arg.startsWith('+')) return true;
+      if (arg === '--delete' || CURTA_PROIBIDA.test(arg) || arg.startsWith(':') || arg.startsWith('+')) return true;
       const destino = arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg;
       return BRANCHES_PROTEGIDAS.has(destino.replace(/^refs\/heads\//, ''));
     });
@@ -147,26 +150,38 @@ function ehSpecs(alvo) {
   }
 }
 
+// Refspec configurado (remote.<r>.push) ou push.default=matching: o push sem destino pode alcançar dev e main
+// mesmo com a branch atual de trabalho. Sem o destino resolvido, o hook não o libera.
+function refspecImplicito(alvo) {
+  const refs = gitNoAlvo(alvo, ['config', '--get-regexp', '^remote\\..+\\.push$']);
+  if (refs.status === 0 && refs.out !== '') return true;
+  const padrao = gitNoAlvo(alvo, ['config', '--get', 'push.default']);
+  return padrao.status === 0 && padrao.out === 'matching';
+}
+
 // Um `git push` (achado do coletar, um por comando simples): nega se houver argumento proibido, ou se for push
-// sem destino com a branch atual protegida. Alvo phati-specs: só o destino main é isento.
-// Push sem destino empurra a branch atual; alvo indeterminado ou HEAD destacado: falha aberta.
+// sem destino que alcance dev ou main: a branch atual, o upstream configurado (branch.<nome>.merge) ou refspec
+// configurado. Alvo phati-specs: só o destino main é isento. Alvo indeterminado nega; HEAD destacado: falha aberta.
 function violaPush(alvo) {
   const isenta = ehSpecs(alvo) ? 'main' : null;
   const protegida = (nome) => BRANCHES_PROTEGIDAS.has(nome) && nome !== isenta;
   const args = alvo.resto.map((p) => p.v);
   const argProibido = args.some((arg) => {
-    if (['--all', '--branches', '--mirror', '--delete', '-d'].includes(arg)) return true;
+    if (['--all', '--branches', '--mirror', '--delete'].includes(arg) || CURTA_PROIBIDA.test(arg)) return true;
     if (arg.startsWith(':') || arg.startsWith('+')) return true;
     const destino = arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg;
     return protegida(destino.replace(/^refs\/heads\//, ''));
   });
   if (argProibido) return true;
-  if (alvo.indeterminado || !alvo.dir) return false;
   const posicionais = args.filter((v) => !v.startsWith('-'));
   const implicito = posicionais.length <= 1 || (posicionais.length === 2 && posicionais[1] === 'HEAD');
   if (!implicito) return false;
+  if (alvo.indeterminado || !alvo.dir) return true;
   const ramo = gitNoAlvo(alvo, ['symbolic-ref', '--short', '-q', 'HEAD']);
-  return ramo.status === 0 && protegida(ramo.out);
+  if (ramo.status !== 0) return false;
+  if (protegida(ramo.out) || refspecImplicito(alvo)) return true;
+  const merge = gitNoAlvo(alvo, ['config', '--get', `branch.${ramo.out}.merge`]);
+  return merge.status === 0 && protegida(merge.out.replace(/^refs\/heads\//, ''));
 }
 
 // Regra `push-proibido` por comando simples: os achados do coletar (alvo de cada git push) e, como antes,
@@ -177,9 +192,12 @@ function pushProibidoNoAlvo(command, cwd) {
   if (achados.some((alvo) => !alvo.profundidade && violaPush(alvo))) return true;
   let dado = false;
   percorrer(command, [raiz], (cmd) => {
-    if (cmd.profundidade || !cmd.dado) return;
-    const trecho = [cmd.nome, ...cmd.palavras.filter((p) => !p.citado).map((p) => p.v)].join(' ');
-    if (pushProibido(trecho)) dado = true;
+    if (cmd.profundidade) return;
+    // xargs executa o texto que recebe: o argumento é o comando (`xargs git push origin dev`), não dado.
+    const executa = path.basename(cmd.nome) === 'xargs';
+    if (!cmd.dado && !executa) return;
+    const palavras = executa ? cmd.palavras.map((p) => p.v) : cmd.palavras.filter((p) => !p.citado).map((p) => p.v);
+    if (pushProibido([cmd.nome, ...palavras].join(' '))) dado = true;
   });
   return dado;
 }
@@ -209,7 +227,7 @@ const REGRAS = [
   {
     nome: 'push-force',
     decisao: 'deny',
-    test: /\bgit\s+push\b[^;&|]*(?:--force(?!-with-lease)|--force-with-lease|\s-f\b)/,
+    test: /\bgit\s+push\b[^;&|]*(?:--force(?!-with-lease)|--force-with-lease|\s-[a-zA-Z]*f[a-zA-Z]*\b)/,
     porque: 'AGENTS.md: push que reescreve historico de branch em review exige aprovacao nominal do mantenedor, nunca por inercia.',
   },
   {
