@@ -33,8 +33,8 @@
 // push proibido (dev, main, --delete, :ref, +ref, e push sem destino com a branch atual dev/main), regra
 // `push-proibido`; o force segue em `push-force`. O merge
 // tambem fica no `permissions.ask` de .claude/settings.json (segunda camada).
-// Decisao (2027-01-01): push de branch de trabalho e `gh pr comment` voltam a pedir clique (`push-sem-autorizacao`,
-// `comentario-pr-sem-autorizacao`). Sem isso a sessão principal publicava sem clique, já que o delegar-executor-gate libera o push simples.
+// Decisao (cartao, 2027-01-01): push de branch de trabalho nao pede clique; o commit autorizado cobre o push
+// (AGENTS.md §Decisao, pausa e duvida, regra de commit). `gh pr comment` segue pedindo clique (`comentario-pr-sem-autorizacao`).
 // Na sessão principal, as regras de APROVAVEIS não usam `ask` (o clique nativo não aparece no Orca): negam e mandam
 // perguntar por AskUserQuestion, e o aprovacao-clique.js libera uma vez o comando exato que o mantenedor aprovar.
 // No executor e nos adaptadores o `ask` segue igual (o adaptador nega sem PHATI_APROVADOS).
@@ -184,23 +184,6 @@ function pushProibidoNoAlvo(command, cwd) {
   return dado;
 }
 
-// Wrapper do executor (phati-executor-*) entrega o argumento ao executor, não o executa: texto `git push` ali é dado.
-const WRAPPER_EXECUTOR = /^phati-executor-/;
-// Regra `push-sem-autorizacao`: um `git push` que o shell executa (comando simples, substituição, shell -c, ou
-// argumento de outro comando, como `xargs git push`). Texto citado dentro de argumento de wrapper do executor, e
-// dado de echo/rg entre aspas, não conta. Dado sem aspas (`echo git push ...`) continua contando, como antes.
-function pushExecutando(command, cwd) {
-  const raiz = cwd || process.cwd();
-  if (coletar(command, raiz, 'push').achados.length) return true;
-  let texto = false;
-  percorrer(command, [raiz], (cmd) => {
-    if (cmd.profundidade || cmd.nome === 'git' || WRAPPER_EXECUTOR.test(cmd.nome)) return;
-    const palavras = cmd.dado ? cmd.palavras.filter((p) => !p.citado) : cmd.palavras;
-    if (/\bgit\s+push\b/.test([cmd.nome, ...palavras.map((p) => p.v)].join(' '))) texto = true;
-  });
-  return texto;
-}
-
 // [nome, decisao, motivo]. Ordem importa: a primeira que casa decide.
 // Regra com `casa` (função sobre o texto canônico) em vez de `test` (regex) quando o regex não basta.
 const REGRAS = [
@@ -258,14 +241,6 @@ const REGRAS = [
     porque: 'AGENTS.md §Decisao, pausa e duvida: merge (git merge, gh pr merge) exige autorizacao nominal do mantenedor, por acao. "pode seguir"/"corrija" NAO autorizam merge.',
   },
   {
-    // Push de branch de trabalho publica código no remoto. Proibido (dev, main, force, delete) segue em `push-proibido`
-    // e `push-force`, que são `deny` e vêm antes nesta lista.
-    nome: 'push-sem-autorizacao',
-    decisao: 'ask',
-    casa: (ctx) => pushExecutando(ctx.command, ctx.cwd),
-    porque: 'AGENTS.md §Decisao, pausa e duvida: push publica a branch no remoto e pede clique do mantenedor a cada chamada. Push para dev ou main, --force e --delete seguem negados.',
-  },
-  {
     // Comentário em PR vai para o GitHub com o nome do mantenedor. Mesma forma de `gh pr merge` (-R/--repo, com ou sem `=`).
     nome: 'comentario-pr-sem-autorizacao',
     decisao: 'ask',
@@ -289,7 +264,7 @@ const REGRAS = [
 ];
 
 // Regras de `ask` que a sessão principal troca por pedido de aprovação (aprovacao-clique.js).
-const APROVAVEIS = new Set(['commit-sem-autorizacao', 'merge-sem-autorizacao', 'push-sem-autorizacao', 'comentario-pr-sem-autorizacao']);
+const APROVAVEIS = new Set(['commit-sem-autorizacao', 'merge-sem-autorizacao', 'comentario-pr-sem-autorizacao']);
 
 // Sessão principal = não é executor (PHATI_EXECUTOR_ATIVO) nem adaptador (PHATI_EXECUTOR_ADAPTADOR) nem hook do adaptador
 // (PHATI_SEM_CARTAO, que o adaptador põe em todo hook que roda). Não usa CLAUDECODE:
