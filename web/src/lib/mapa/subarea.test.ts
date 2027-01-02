@@ -9,7 +9,7 @@ const dadosValidos = {
 	pai_id: 100,
 	arquivada: false,
 	fazenda_id: 20,
-	menu: { cadastrar_dentro: true },
+	menu: { cadastrar_dentro: true, renomear: true, arquivar: true, desarquivar: false },
 	arvore: [{ id: 102, nome: 'Neta', nivel: 3, filhos: [] }]
 };
 
@@ -56,12 +56,12 @@ describe('lerDadosSubarea (resposta de /dados)', () => {
 		expect(() => lerDadosSubarea({ ...dadosValidos, nivel: 1.5 })).toThrow('sub-área fora da forma');
 		expect(() => lerDadosSubarea({ ...dadosValidos, arquivada: 'não' })).toThrow('sub-área fora da forma');
 		expect(() => lerDadosSubarea({ ...dadosValidos, menu: {} })).toThrow('sub-área fora da forma');
-		expect(() => lerDadosSubarea({ ...dadosValidos, menu: { cadastrar_dentro: 'sim' } })).toThrow('sub-área fora da forma');
+		expect(() => lerDadosSubarea({ ...dadosValidos, menu: { cadastrar_dentro: 'sim', renomear: true, arquivar: true, desarquivar: false } })).toThrow('sub-área fora da forma');
 		expect(() => lerDadosSubarea({ ...dadosValidos, arvore: 'x' })).toThrow();
 	});
 
 	it('caso negado: menu.cadastrar_dentro false não oferece a ação', () => {
-		const dados = lerDadosSubarea({ ...dadosValidos, menu: { cadastrar_dentro: false } });
+		const dados = lerDadosSubarea({ ...dadosValidos, menu: { cadastrar_dentro: false, renomear: false, arquivar: false, desarquivar: false } });
 		expect(dados.menu.cadastrarDentro).toBe(false);
 	});
 

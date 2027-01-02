@@ -17,7 +17,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use banco::matricula::{DadosCartorio, DadosVersao};
-use banco::territorio::ErroCadastro;
+use banco::territorio::{
+    ConfirmacaoArquivamento, EfeitosArquivamento, ErroCadastro, OperacaoArquivamento, TipoAlvo,
+};
 use dominio::territorio::ErroTerritorio;
 use serde::Deserialize;
 use serde_json::json;
@@ -102,6 +104,11 @@ fn traduzir(erro_cadastro: ErroCadastro, solicitante: i64) -> Response {
             "arquivado",
             &erro_cadastro.to_string(),
         ),
+        ErroCadastro::EfeitosMudaram => erro_com_mensagem(
+            StatusCode::CONFLICT,
+            "efeitos_mudaram",
+            &erro_cadastro.to_string(),
+        ),
         ErroCadastro::NomeDuplicado => erro_com_mensagem(
             StatusCode::BAD_REQUEST,
             "nome_duplicado",
@@ -152,6 +159,8 @@ fn codigo_do_dominio(motivo: ErroTerritorio) -> &'static str {
         ErroTerritorio::PaiDeOutraFazenda => "pai_de_outra_fazenda",
         ErroTerritorio::NivelMaximo => "nivel_maximo",
         ErroTerritorio::NivelInvalido => "nivel_invalido",
+        ErroTerritorio::NaoArquivado => "nao_arquivado",
+        ErroTerritorio::AncestralArquivado => "ancestral_arquivado",
     }
 }
 
@@ -516,6 +525,322 @@ pub async fn tornar_vigente(
     .await
     {
         Ok(()) => (StatusCode::OK, Json(json!({ "id": matricula_id }))).into_response(),
+        Err(erro_cadastro) => traduzir(erro_cadastro, pessoa),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntradaArquivamento {
+    efeitos: [i64; 3],
+}
+
+fn json_da_confirmacao(confirmacao: &ConfirmacaoArquivamento) -> serde_json::Value {
+    json!({
+        "id": confirmacao.id,
+        "nome": confirmacao.nome,
+        "tipo": confirmacao.tipo.nome(),
+        "arquivada": confirmacao.arquivada,
+        "efeitos": {
+            "fazendas": confirmacao.efeitos.fazendas,
+            "sub_areas": confirmacao.efeitos.sub_areas,
+            "convites": confirmacao.efeitos.convites,
+        },
+    })
+}
+
+pub async fn confirmar_arquivar_empresa(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(empresa): Path<String>,
+) -> Response {
+    confirmar_operacao(
+        &estado,
+        &session,
+        &uri,
+        &empresa,
+        TipoAlvo::Empresa,
+        OperacaoArquivamento::Arquivar,
+    )
+    .await
+}
+
+pub async fn confirmar_desarquivar_empresa(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(empresa): Path<String>,
+) -> Response {
+    confirmar_operacao(
+        &estado,
+        &session,
+        &uri,
+        &empresa,
+        TipoAlvo::Empresa,
+        OperacaoArquivamento::Desarquivar,
+    )
+    .await
+}
+
+pub async fn confirmar_arquivar_fazenda(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(fazenda): Path<String>,
+) -> Response {
+    confirmar_operacao(
+        &estado,
+        &session,
+        &uri,
+        &fazenda,
+        TipoAlvo::Fazenda,
+        OperacaoArquivamento::Arquivar,
+    )
+    .await
+}
+
+pub async fn confirmar_desarquivar_fazenda(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(fazenda): Path<String>,
+) -> Response {
+    confirmar_operacao(
+        &estado,
+        &session,
+        &uri,
+        &fazenda,
+        TipoAlvo::Fazenda,
+        OperacaoArquivamento::Desarquivar,
+    )
+    .await
+}
+
+pub async fn confirmar_arquivar_sub_area(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(sub_area): Path<String>,
+) -> Response {
+    confirmar_operacao(
+        &estado,
+        &session,
+        &uri,
+        &sub_area,
+        TipoAlvo::SubArea,
+        OperacaoArquivamento::Arquivar,
+    )
+    .await
+}
+
+pub async fn confirmar_desarquivar_sub_area(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(sub_area): Path<String>,
+) -> Response {
+    confirmar_operacao(
+        &estado,
+        &session,
+        &uri,
+        &sub_area,
+        TipoAlvo::SubArea,
+        OperacaoArquivamento::Desarquivar,
+    )
+    .await
+}
+
+async fn confirmar_operacao(
+    estado: &EstadoWeb,
+    session: &Session,
+    uri: &axum::http::Uri,
+    id_bruto: &str,
+    tipo: TipoAlvo,
+    operacao: OperacaoArquivamento,
+) -> Response {
+    let Some(id) = id(id_bruto) else {
+        return nao_encontrado();
+    };
+    let pessoa = match sessao_pessoa(session, uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match banco::territorio::confirmar_arquivamento(
+        &estado.pool,
+        pessoa,
+        &estado.segredo_rls,
+        tipo,
+        id,
+        operacao,
+    )
+    .await
+    {
+        Ok(confirmacao) => crate::marcar_resposta_privada(
+            (StatusCode::OK, Json(json_da_confirmacao(&confirmacao))).into_response(),
+        ),
+        Err(erro_cadastro) => traduzir(erro_cadastro, pessoa),
+    }
+}
+
+pub async fn arquivar_empresa(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(empresa): Path<String>,
+    corpo: Bytes,
+) -> Response {
+    executar_arquivamento(
+        &estado,
+        &session,
+        &uri,
+        &empresa,
+        &corpo,
+        TipoAlvo::Empresa,
+        true,
+    )
+    .await
+}
+
+pub async fn desarquivar_empresa(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(empresa): Path<String>,
+) -> Response {
+    executar_arquivamento(
+        &estado,
+        &session,
+        &uri,
+        &empresa,
+        &[],
+        TipoAlvo::Empresa,
+        false,
+    )
+    .await
+}
+
+pub async fn arquivar_fazenda(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(fazenda): Path<String>,
+    corpo: Bytes,
+) -> Response {
+    executar_arquivamento(
+        &estado,
+        &session,
+        &uri,
+        &fazenda,
+        &corpo,
+        TipoAlvo::Fazenda,
+        true,
+    )
+    .await
+}
+
+pub async fn desarquivar_fazenda(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(fazenda): Path<String>,
+) -> Response {
+    executar_arquivamento(
+        &estado,
+        &session,
+        &uri,
+        &fazenda,
+        &[],
+        TipoAlvo::Fazenda,
+        false,
+    )
+    .await
+}
+
+pub async fn arquivar_sub_area(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(sub_area): Path<String>,
+    corpo: Bytes,
+) -> Response {
+    executar_arquivamento(
+        &estado,
+        &session,
+        &uri,
+        &sub_area,
+        &corpo,
+        TipoAlvo::SubArea,
+        true,
+    )
+    .await
+}
+
+pub async fn desarquivar_sub_area(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(sub_area): Path<String>,
+) -> Response {
+    executar_arquivamento(
+        &estado,
+        &session,
+        &uri,
+        &sub_area,
+        &[],
+        TipoAlvo::SubArea,
+        false,
+    )
+    .await
+}
+
+async fn executar_arquivamento(
+    estado: &EstadoWeb,
+    session: &Session,
+    uri: &axum::http::Uri,
+    id_bruto: &str,
+    corpo: &[u8],
+    tipo: TipoAlvo,
+    arquivar: bool,
+) -> Response {
+    let Some(id) = id(id_bruto) else {
+        return nao_encontrado();
+    };
+    let pessoa = match sessao_pessoa(session, uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    let resultado = if arquivar {
+        let entrada: EntradaArquivamento = match serde_json::from_slice(corpo) {
+            Ok(entrada) => entrada,
+            Err(_) => return erro(StatusCode::BAD_REQUEST, "entrada_invalida"),
+        };
+        if entrada.efeitos.iter().any(|valor| *valor < 0) {
+            return erro(StatusCode::BAD_REQUEST, "entrada_invalida");
+        }
+        let esperados = EfeitosArquivamento {
+            fazendas: entrada.efeitos[0],
+            sub_areas: entrada.efeitos[1],
+            convites: entrada.efeitos[2],
+        };
+        banco::territorio::arquivar(
+            &estado.pool,
+            pessoa,
+            &estado.segredo_rls,
+            tipo,
+            id,
+            Some(esperados),
+        )
+        .await
+    } else {
+        banco::territorio::desarquivar(&estado.pool, pessoa, &estado.segredo_rls, tipo, id).await
+    };
+    match resultado {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "id": id, "arquivada": arquivar })),
+        )
+            .into_response(),
         Err(erro_cadastro) => traduzir(erro_cadastro, pessoa),
     }
 }

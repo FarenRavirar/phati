@@ -254,6 +254,8 @@ fn regra_pura_negar_por_padrao() {
         pode_renomear: false,
         pode_lancar_matricula: false,
         pode_tornar_revisao_vigente: false,
+        pode_arquivar: false,
+        pode_desarquivar: false,
         revogada: false,
         inicio: true,
         fim: false,

@@ -28,6 +28,27 @@ export function lerArvore(valor: unknown): NoArvore[] {
 	return valor.arvore.map(lerNo);
 }
 
+export type SubareaArquivada = { id: number; nome: string; podeDesarquivar: boolean };
+
+// Lista de sub-áreas arquivadas da Divisão (Django fazenda.py:105-115), vinda no mesmo /arvore em `arquivadas`.
+// Forma errada lança erro: a página mostra o erro da divisão, sem botão de desarquivar por palpite.
+export function lerArquivadas(valor: unknown): SubareaArquivada[] {
+	if (!objeto(valor) || !Array.isArray(valor.arquivadas)) throw new Error('arquivadas fora da forma');
+	return valor.arquivadas.map((item) => {
+		if (
+			!objeto(item) ||
+			typeof item.id !== 'number' ||
+			!Number.isSafeInteger(item.id) ||
+			item.id <= 0 ||
+			typeof item.nome !== 'string' ||
+			typeof item.pode_desarquivar !== 'boolean'
+		) {
+			throw new Error('arquivadas fora da forma');
+		}
+		return { id: item.id, nome: item.nome, podeDesarquivar: item.pode_desarquivar };
+	});
+}
+
 export function contarSubareas(nos: NoArvore[]): number {
 	return nos.reduce((total, no) => total + 1 + contarSubareas(no.filhos), 0);
 }

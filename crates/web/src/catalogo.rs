@@ -323,6 +323,7 @@ pub(crate) struct MenuDaFazenda {
     lancar_matricula: bool,
     tornar_revisao_vigente: bool,
     camadas_pendentes: bool,
+    arquivar: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -345,6 +346,7 @@ pub(crate) struct MenuDaEmpresa {
     nova_fazenda: bool,
     editar_empresa: bool,
     novo_cartorio: bool,
+    arquivar: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -356,25 +358,28 @@ pub(crate) struct EmpresaDoEscopo {
 }
 
 // Linha de empresa com a fazenda ao lado (LEFT JOIN) e as flags de menu da empresa: fazenda `None` é empresa sem
-// fazenda visível.
-type LinhaEscopo = (
-    i64,
-    String,
-    Option<i64>,
-    Option<String>,
-    Option<String>,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-);
+// fazenda visível. Struct com `FromRow` (13 flags não cabem no limite de 16 campos da tupla do sqlx).
+#[derive(sqlx::FromRow)]
+struct LinhaEscopo {
+    empresa_id: i64,
+    empresa_nome: String,
+    fazenda_id: Option<i64>,
+    fazenda_nome: Option<String>,
+    municipio: Option<String>,
+    pessoas: bool,
+    cargos: bool,
+    categorias: bool,
+    nova_fazenda: bool,
+    editar_empresa: bool,
+    novo_cartorio: bool,
+    renomear_fazenda: bool,
+    nova_sub_area: bool,
+    lancar_matricula: bool,
+    tornar_revisao_vigente: bool,
+    camadas_pendentes: bool,
+    arquivar_empresa: bool,
+    arquivar_fazenda: bool,
+}
 
 /// Seletor de escopo (R11, P4): empresas e fazendas que a pessoa enxerga, pela RLS de `app.empresa` e `app.fazenda`.
 /// A busca do seletor filtra no navegador sobre esta lista já permitida; o servidor não recebe busca.
@@ -393,17 +398,20 @@ pub async fn escopo(State(estado): State<EstadoWeb>, session: Session, uri: Uri)
 async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha> {
     let mut tx = abrir_transacao(estado, pessoa).await?;
     let linhas: Vec<LinhaEscopo> = sqlx::query_as(
-        "SELECT e.id, e.nome, f.id, f.nome, f.municipio, app.alcance_pessoas(e.id),
-                app.autorizado_empresa_inteira(e.id, 'gerenciar_cargo'),
-                app.autorizado_empresa_inteira(e.id, 'gerenciar_categoria_dado'),
-                app.autorizado(e.id, NULL, NULL, 'criar_fazenda'),
-                app.autorizado(e.id, NULL, NULL, 'renomear'),
-                app.autorizado(e.id, NULL, NULL, 'lancar_matricula'),
-                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'renomear') ELSE false END,
-                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'criar_sub_area') ELSE false END,
-                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'lancar_matricula') ELSE false END,
-                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'tornar_revisao_vigente') ELSE false END,
-                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'publicar_camada') ELSE false END
+        "SELECT e.id AS empresa_id, e.nome AS empresa_nome, f.id AS fazenda_id, f.nome AS fazenda_nome,
+                f.municipio AS municipio, app.alcance_pessoas(e.id) AS pessoas,
+                app.autorizado_empresa_inteira(e.id, 'gerenciar_cargo') AS cargos,
+                app.autorizado_empresa_inteira(e.id, 'gerenciar_categoria_dado') AS categorias,
+                app.autorizado(e.id, NULL, NULL, 'criar_fazenda') AS nova_fazenda,
+                app.autorizado(e.id, NULL, NULL, 'renomear') AS editar_empresa,
+                app.autorizado(e.id, NULL, NULL, 'lancar_matricula') AS novo_cartorio,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'renomear') ELSE false END AS renomear_fazenda,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'criar_sub_area') ELSE false END AS nova_sub_area,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'lancar_matricula') ELSE false END AS lancar_matricula,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'tornar_revisao_vigente') ELSE false END AS tornar_revisao_vigente,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'publicar_camada') ELSE false END AS camadas_pendentes,
+                app.autorizado(e.id, NULL, NULL, 'arquivar') AS arquivar_empresa,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'arquivar') ELSE false END AS arquivar_fazenda
          FROM app.empresa e
          LEFT JOIN app.fazenda f ON f.empresa_id = e.id AND f.arquivada_em IS NULL
          WHERE e.arquivada_em IS NULL
@@ -420,53 +428,40 @@ async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha>
 // Linhas ordenadas por empresa: empresas iguais ficam seguidas, então um passe basta.
 fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
     let mut empresas: Vec<EmpresaDoEscopo> = Vec::new();
-    for (
-        empresa_id,
-        empresa_nome,
-        fazenda_id,
-        fazenda_nome,
-        municipio,
-        pessoas,
-        cargos,
-        categorias,
-        nova_fazenda,
-        editar_empresa,
-        novo_cartorio,
-        renomear_fazenda,
-        nova_sub_area,
-        lancar_matricula,
-        tornar_revisao_vigente,
-        camadas_pendentes,
-    ) in linhas
-    {
-        if empresas.last().is_none_or(|ultima| ultima.id != empresa_id) {
+    for linha in linhas {
+        if empresas
+            .last()
+            .is_none_or(|ultima| ultima.id != linha.empresa_id)
+        {
             empresas.push(EmpresaDoEscopo {
-                id: empresa_id,
-                nome: empresa_nome,
+                id: linha.empresa_id,
+                nome: linha.empresa_nome,
                 menu: MenuDaEmpresa {
-                    pessoas,
-                    cargos,
-                    categorias,
-                    nova_fazenda,
-                    editar_empresa,
-                    novo_cartorio,
+                    pessoas: linha.pessoas,
+                    cargos: linha.cargos,
+                    categorias: linha.categorias,
+                    nova_fazenda: linha.nova_fazenda,
+                    editar_empresa: linha.editar_empresa,
+                    novo_cartorio: linha.novo_cartorio,
+                    arquivar: linha.arquivar_empresa,
                 },
                 fazendas: Vec::new(),
             });
         }
         if let (Some(id), Some(nome), Some(ultima)) =
-            (fazenda_id, fazenda_nome, empresas.last_mut())
+            (linha.fazenda_id, linha.fazenda_nome, empresas.last_mut())
         {
             ultima.fazendas.push(FazendaDoEscopo {
                 id,
                 nome,
-                municipio,
+                municipio: linha.municipio,
                 menu: MenuDaFazenda {
-                    renomear_fazenda,
-                    nova_sub_area,
-                    lancar_matricula,
-                    tornar_revisao_vigente,
-                    camadas_pendentes,
+                    renomear_fazenda: linha.renomear_fazenda,
+                    nova_sub_area: linha.nova_sub_area,
+                    lancar_matricula: linha.lancar_matricula,
+                    tornar_revisao_vigente: linha.tornar_revisao_vigente,
+                    camadas_pendentes: linha.camadas_pendentes,
+                    arquivar: linha.arquivar_fazenda,
                 },
             });
         }
@@ -479,24 +474,26 @@ mod agrupar_escopo_tests {
     use super::{EmpresaDoEscopo, FazendaDoEscopo, LinhaEscopo, MenuDaEmpresa, agrupar_escopo};
 
     fn linha(e: i64, en: &str, f: Option<i64>, fnome: Option<&str>) -> LinhaEscopo {
-        (
-            e,
-            en.to_owned(),
-            f,
-            fnome.map(str::to_owned),
-            None,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-        )
+        LinhaEscopo {
+            empresa_id: e,
+            empresa_nome: en.to_owned(),
+            fazenda_id: f,
+            fazenda_nome: fnome.map(str::to_owned),
+            municipio: None,
+            pessoas: false,
+            cargos: false,
+            categorias: false,
+            nova_fazenda: false,
+            editar_empresa: false,
+            novo_cartorio: false,
+            renomear_fazenda: false,
+            nova_sub_area: false,
+            lancar_matricula: false,
+            tornar_revisao_vigente: false,
+            camadas_pendentes: false,
+            arquivar_empresa: false,
+            arquivar_fazenda: false,
+        }
     }
 
     fn linha_com_menu(
@@ -509,9 +506,9 @@ mod agrupar_escopo_tests {
         categorias: bool,
     ) -> LinhaEscopo {
         let mut linha = linha(e, en, f, fnome);
-        linha.5 = pessoas;
-        linha.6 = cargos;
-        linha.7 = categorias;
+        linha.pessoas = pessoas;
+        linha.cargos = cargos;
+        linha.categorias = categorias;
         linha
     }
 
@@ -547,7 +544,8 @@ mod agrupar_escopo_tests {
                 categorias: true,
                 nova_fazenda: false,
                 editar_empresa: false,
-                novo_cartorio: false
+                novo_cartorio: false,
+                arquivar: false
             }
         );
         assert_eq!(
@@ -558,7 +556,8 @@ mod agrupar_escopo_tests {
                 categorias: false,
                 nova_fazenda: false,
                 editar_empresa: false,
-                novo_cartorio: false
+                novo_cartorio: false,
+                arquivar: false
             }
         );
     }
@@ -606,6 +605,95 @@ mod agrupar_escopo_tests {
         let grupos = agrupar_escopo(vec![linha(10, "Empresa A", Some(20), None)]);
         assert!(grupos[0].fazendas.is_empty());
     }
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ConsultaPagina {
+    pagina: Option<String>,
+}
+
+/// Lista de arquivadas (D093 item 3): empresas e fazendas arquivadas que a pessoa alcançava, paginadas em 25 no
+/// banco, na ordem do Django (empresas por nome e depois fazendas por nome). Só quem tem `ver` nas linhas lê pela RLS;
+/// "Desarquivar" só quando o servidor confirma `desarquivar` no alvo e o ancestral não está arquivado.
+pub async fn arquivadas_dados(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    uri: Uri,
+    Query(consulta): Query<ConsultaPagina>,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match arquivadas_impl(&estado, pessoa, consulta.pagina.as_deref()).await {
+        Ok(resposta) => resposta,
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+async fn arquivadas_impl(
+    estado: &EstadoWeb,
+    pessoa: i64,
+    pagina_pedida: Option<&str>,
+) -> Result<Response, Falha> {
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM app.empresa WHERE arquivada_em IS NOT NULL)
+              + (SELECT count(*) FROM app.fazenda WHERE arquivada_em IS NOT NULL)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let total_paginas = (total + ITENS_POR_PAGINA - 1) / ITENS_POR_PAGINA;
+    let pagina = pagina_servivel(pagina_pedida, total_paginas);
+    let linhas: Vec<(String, i64, String, i64, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT tipo, id, nome, empresa_id, fazenda_id, pode_desarquivar FROM (
+             SELECT 0 AS ordem, 'Empresa'::text AS tipo, e.id, e.nome, e.id AS empresa_id,
+                    NULL::bigint AS fazenda_id,
+                    app.autorizado(e.id, NULL, NULL, 'desarquivar') AS pode_desarquivar
+               FROM app.empresa e
+              WHERE e.arquivada_em IS NOT NULL
+             UNION ALL
+             SELECT 1, 'Fazenda', f.id, f.nome, f.empresa_id, f.id,
+                    app.autorizado(f.empresa_id, f.id, NULL, 'desarquivar')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM app.empresa e
+                         WHERE e.id = f.empresa_id AND e.arquivada_em IS NOT NULL
+                    )
+               FROM app.fazenda f
+              WHERE f.arquivada_em IS NOT NULL
+         ) lista
+         ORDER BY ordem, app.normalizar_texto(nome), id
+         LIMIT $1 OFFSET $2",
+    )
+    .bind(ITENS_POR_PAGINA)
+    .bind((pagina - 1) * ITENS_POR_PAGINA)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let itens: Vec<Value> = linhas
+        .into_iter()
+        .map(
+            |(tipo, id, nome, empresa_id, fazenda_id, pode_desarquivar)| {
+                json!({
+                    "id": id,
+                    "tipo": tipo,
+                    "nome": nome,
+                    "empresa_id": empresa_id,
+                    "fazenda_id": fazenda_id,
+                    "pode_desarquivar": pode_desarquivar,
+                })
+            },
+        )
+        .collect();
+    Ok(crate::marcar_resposta_privada(
+        Json(json!({
+            "pagina": pagina,
+            "itens_por_pagina": ITENS_POR_PAGINA,
+            "total": total,
+            "itens": itens,
+        }))
+        .into_response(),
+    ))
 }
 
 async fn contar_fazendas(
@@ -749,6 +837,37 @@ pub async fn arvore_de_subareas(
     }
 }
 
+/// Painel "Arquivadas" da Divisão (Django fazenda.py:105-115): sub-áreas arquivadas visíveis da fazenda ativa;
+/// "Desarquivar" só para quem pode e quando o pai não segue arquivado na lista visível.
+async fn subareas_arquivadas_da_fazenda(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_id: i64,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let linhas: Vec<(i64, String, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT s.id, s.nome, s.pai_id, app.autorizado(s.empresa_id, s.fazenda_id, s.id, 'desarquivar')
+           FROM app.sub_area s
+          WHERE s.empresa_id = $1 AND s.fazenda_id = $2
+            AND s.arquivada_em IS NOT NULL AND s.nivel <= 3
+          ORDER BY s.nivel, app.normalizar_texto(s.nome), s.id",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let ids: HashSet<i64> = linhas.iter().map(|linha| linha.0).collect();
+    Ok(linhas
+        .into_iter()
+        .map(|(id, nome, pai_id, pode)| {
+            json!({
+                "id": id,
+                "nome": nome,
+                "pode_desarquivar": pode && !pai_id.is_some_and(|pai| ids.contains(&pai)),
+            })
+        })
+        .collect())
+}
+
 async fn arvore_impl(
     estado: &EstadoWeb,
     pessoa: i64,
@@ -792,6 +911,11 @@ async fn arvore_impl(
     .fetch_all(&mut *tx)
     .await?;
     let arvore = montar_arvore(&linhas);
+    let arquivadas: Vec<Value> = if mostrar_arquivadas {
+        Vec::new()
+    } else {
+        subareas_arquivadas_da_fazenda(&mut tx, empresa_id, fazenda_id).await?
+    };
     // Subtítulo da Divisão (Django `fazenda.py:130`): quantas sub-áreas são de nível 1 e o nome configurado do nível.
     let quantidade_nivel_um = linhas.iter().filter(|linha| linha.3 == 1).count();
     let nome_nivel_um = crate::subarea::nome_do_nivel(&mut tx, empresa_id, 1).await?;
@@ -803,6 +927,7 @@ async fn arvore_impl(
             "nome_nivel_um": nome_nivel_um,
             "quantidade_nivel_um": quantidade_nivel_um,
             "arvore": arvore,
+            "arquivadas": arquivadas,
         }))
         .into_response(),
     ))

@@ -102,19 +102,23 @@ pub enum Acao {
     LancarMatricula,
     /// Torna a revisão (matrícula) vigente: Administrador ou perfil de aprovação cartográfica (AGENTS.md §Código).
     TornarRevisaoVigente,
+    Arquivar,
+    Desarquivar,
 }
 
 /// Classe da ação: leitura segue em escopo arquivado; escrita é negada em escopo arquivado (spec 022 R3).
+/// `ValidaEmArquivado` é a exceção do catálogo: desarquivar é o desfazer do ato (Django `ACOES_VALIDAS_ARQUIVADO`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Classe {
     Leitura,
     Escrita,
+    ValidaEmArquivado,
 }
 
 impl Acao {
     /// Todas as ações, para o teste que confere a classificação de cada uma (só existe em teste).
     #[cfg(test)]
-    const TODAS: [Acao; 7] = [
+    const TODAS: [Acao; 9] = [
         Acao::Ver,
         Acao::Editar,
         Acao::CriarFazenda,
@@ -122,6 +126,8 @@ impl Acao {
         Acao::Renomear,
         Acao::LancarMatricula,
         Acao::TornarRevisaoVigente,
+        Acao::Arquivar,
+        Acao::Desarquivar,
     ];
 
     /// Sem curinga: uma ação nova sem classe não compila.
@@ -133,7 +139,9 @@ impl Acao {
             | Acao::CriarSubArea
             | Acao::Renomear
             | Acao::LancarMatricula
-            | Acao::TornarRevisaoVigente => Classe::Escrita,
+            | Acao::TornarRevisaoVigente
+            | Acao::Arquivar => Classe::Escrita,
+            Acao::Desarquivar => Classe::ValidaEmArquivado,
         }
     }
 }
@@ -171,6 +179,8 @@ pub struct Autorizacao {
     pub pode_renomear: bool,
     pub pode_lancar_matricula: bool,
     pub pode_tornar_revisao_vigente: bool,
+    pub pode_arquivar: bool,
+    pub pode_desarquivar: bool,
     pub revogada: bool,
     pub inicio: bool,
     pub fim: bool,
@@ -236,6 +246,8 @@ fn pode_autorizacao(
         Acao::Renomear => a.pode_renomear,
         Acao::LancarMatricula => a.pode_lancar_matricula,
         Acao::TornarRevisaoVigente => a.pode_tornar_revisao_vigente,
+        Acao::Arquivar => a.pode_arquivar,
+        Acao::Desarquivar => a.pode_desarquivar,
     } {
         return false;
     }
@@ -407,6 +419,8 @@ mod tests {
             pode_renomear: true,
             pode_lancar_matricula: true,
             pode_tornar_revisao_vigente: true,
+            pode_arquivar: true,
+            pode_desarquivar: true,
             revogada: false,
             inicio: true,
             fim: false,
@@ -561,6 +575,8 @@ mod tests {
             pode_renomear: false,
             pode_lancar_matricula: false,
             pode_tornar_revisao_vigente: false,
+            pode_arquivar: false,
+            pode_desarquivar: false,
             revogada: false,
             inicio: true,
             fim: false,
@@ -590,6 +606,8 @@ mod tests {
             (Acao::Renomear, Classe::Escrita),
             (Acao::LancarMatricula, Classe::Escrita),
             (Acao::TornarRevisaoVigente, Classe::Escrita),
+            (Acao::Arquivar, Classe::Escrita),
+            (Acao::Desarquivar, Classe::ValidaEmArquivado),
         ];
         assert_eq!(
             tabela.len(),
@@ -714,6 +732,26 @@ mod tests {
             &[aprovador]
         ));
         assert!(!pode(7, Acao::TornarRevisaoVigente, fazenda(2), &[]));
+    }
+
+    // Spec 022 R3: arquivar nega em escopo arquivado; desarquivar é a exceção do catálogo e segue valendo.
+    #[test]
+    fn arquivar_nega_em_escopo_arquivado_e_desarquivar_vale() {
+        let arquivada = Alvo::Fazenda {
+            empresa_id: 1,
+            fazenda_id: 2,
+            arquivado: true,
+        };
+        assert!(!pode(7, Acao::Arquivar, arquivada, &[vinculo()]));
+        assert!(pode(7, Acao::Desarquivar, arquivada, &[vinculo()]));
+        assert!(!pode(7, Acao::Arquivar, fazenda(2), &[]));
+        let sem_arquivar = Autorizacao {
+            pode_arquivar: false,
+            pode_desarquivar: false,
+            ..vinculo()
+        };
+        assert!(!pode(7, Acao::Arquivar, fazenda(2), &[sem_arquivar]));
+        assert!(!pode(7, Acao::Desarquivar, arquivada, &[sem_arquivar]));
     }
 
     #[test]

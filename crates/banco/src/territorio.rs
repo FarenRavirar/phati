@@ -9,6 +9,7 @@ use crate::empresa::transacao_do_solicitante;
 use crate::{AlvoAuditoria, ErroBanco, registrar_auditoria_com_alvo};
 use dominio::territorio::{
     ErroTerritorio, PaiSubArea, municipio_de_territorio, nivel_da_sub_area, nome_de_territorio,
+    validar_desarquivamento,
 };
 use dominio::{Acao, Alvo, Autorizacao, pode};
 use serde_json::{Map, Value};
@@ -44,6 +45,9 @@ pub enum ErroCadastro {
     /// A empresa, a fazenda ou um ancestral está arquivado: escrita recusada (spec 022 R3).
     #[error("território arquivado: escrita recusada")]
     Arquivado,
+    /// O que o arquivamento atinge mudou desde a confirmação (Django `efeitos_mudaram`, 409).
+    #[error("O que o arquivamento atinge mudou desde a confirmação.")]
+    EfeitosMudaram,
     #[error("já existe território ativo com este nome")]
     NomeDuplicado,
     #[error(transparent)]
@@ -97,8 +101,10 @@ pub(crate) async fn carregar_alvo(
         renomear,
         lancar_matricula,
         vigencia,
+        arquivar,
+        desarquivar,
         arquivado,
-    ): (bool, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+    ): (bool, bool, bool, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT app.autorizado($1::bigint, $2::bigint, $3::bigint, 'ver'),
                 app.autorizado($1::bigint, $2::bigint, $3::bigint, 'editar'),
                 app.autorizado($1::bigint, $2::bigint, $3::bigint, 'criar_fazenda'),
@@ -106,6 +112,8 @@ pub(crate) async fn carregar_alvo(
                 app.autorizado($1::bigint, $2::bigint, $3::bigint, 'renomear'),
                 app.autorizado($1::bigint, $2::bigint, $3::bigint, 'lancar_matricula'),
                 app.autorizado($1::bigint, $2::bigint, $3::bigint, 'tornar_revisao_vigente'),
+                app.autorizado($1::bigint, $2::bigint, $3::bigint, 'arquivar'),
+                app.autorizado($1::bigint, $2::bigint, $3::bigint, 'desarquivar'),
                 app.escopo_arquivado_de($1::bigint, $2::bigint, $3::bigint)",
     )
     .bind(empresa_id)
@@ -125,6 +133,8 @@ pub(crate) async fn carregar_alvo(
         pode_renomear: renomear,
         pode_lancar_matricula: lancar_matricula,
         pode_tornar_revisao_vigente: vigencia,
+        pode_arquivar: arquivar,
+        pode_desarquivar: desarquivar,
         revogada: false,
         inicio: true,
         fim: false,
@@ -546,4 +556,675 @@ pub async fn renomear_sub_area(
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Tipo do alvo do arquivamento (spec 022 R3): empresa, fazenda ou sub-área.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TipoAlvo {
+    Empresa,
+    Fazenda,
+    SubArea,
+}
+
+impl TipoAlvo {
+    /// Nome do alvo para a resposta da tela (Django `arquivadas.html`: Empresa/Fazenda/SubArea).
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Empresa => "Empresa",
+            Self::Fazenda => "Fazenda",
+            Self::SubArea => "SubArea",
+        }
+    }
+}
+
+/// Operação da tela de confirmação: arquivar ou desarquivar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperacaoArquivamento {
+    Arquivar,
+    Desarquivar,
+}
+
+/// O que o arquivamento atinge além do próprio alvo (Django `efeitos_do_arquivamento`): contagem de fazendas,
+/// sub-áreas e convites pendentes que o ato arrasta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EfeitosArquivamento {
+    pub fazendas: i64,
+    pub sub_areas: i64,
+    pub convites: i64,
+}
+
+/// Dados da confirmação de arquivar ou desarquivar: nome, tipo, situação e efeitos do arquivamento.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmacaoArquivamento {
+    pub id: i64,
+    pub nome: String,
+    pub tipo: TipoAlvo,
+    pub arquivada: bool,
+    pub efeitos: EfeitosArquivamento,
+}
+
+#[derive(Debug, Clone)]
+struct AlvoLocal {
+    tipo: TipoAlvo,
+    id: i64,
+    empresa_id: i64,
+    fazenda_id: Option<i64>,
+    sub_area_id: Option<i64>,
+    nome: String,
+}
+
+/// Lê o alvo sob a RLS de `ver`. Fora do alcance, inexistente ou sem leitura: `NaoEncontrado`.
+async fn ler_alvo(
+    tx: &mut Transaction<'_, Postgres>,
+    tipo: TipoAlvo,
+    id: i64,
+) -> Result<AlvoLocal, ErroCadastro> {
+    match tipo {
+        TipoAlvo::Empresa => {
+            let nome: Option<String> =
+                sqlx::query_scalar("SELECT nome FROM app.empresa WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            Ok(AlvoLocal {
+                tipo,
+                id,
+                empresa_id: id,
+                fazenda_id: None,
+                sub_area_id: None,
+                nome: linha_travada(nome)?,
+            })
+        }
+        TipoAlvo::Fazenda => {
+            let linha: Option<(i64, String)> =
+                sqlx::query_as("SELECT empresa_id, nome FROM app.fazenda WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            let (empresa_id, nome) = linha_travada(linha)?;
+            Ok(AlvoLocal {
+                tipo,
+                id,
+                empresa_id,
+                fazenda_id: Some(id),
+                sub_area_id: None,
+                nome,
+            })
+        }
+        TipoAlvo::SubArea => {
+            let linha: Option<(i64, i64, String)> =
+                sqlx::query_as("SELECT empresa_id, fazenda_id, nome FROM app.sub_area WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            let (empresa_id, fazenda_id, nome) = linha_travada(linha)?;
+            Ok(AlvoLocal {
+                tipo,
+                id,
+                empresa_id,
+                fazenda_id: Some(fazenda_id),
+                sub_area_id: Some(id),
+                nome,
+            })
+        }
+    }
+}
+
+fn alvo_de_dominio(alvo: &AlvoLocal, arquivado: bool) -> Alvo {
+    match alvo.tipo {
+        TipoAlvo::Empresa => Alvo::Empresa {
+            empresa_id: alvo.empresa_id,
+            arquivado,
+        },
+        TipoAlvo::Fazenda => Alvo::Fazenda {
+            empresa_id: alvo.empresa_id,
+            fazenda_id: alvo.id,
+            arquivado,
+        },
+        TipoAlvo::SubArea => Alvo::SubArea {
+            empresa_id: alvo.empresa_id,
+            fazenda_id: alvo.fazenda_id.unwrap_or(alvo.id),
+            sub_area_id: alvo.id,
+            arquivado,
+        },
+    }
+}
+
+fn ids_do_alvo_local(alvo: &AlvoLocal) -> (i64, Option<i64>, Option<i64>) {
+    (alvo.empresa_id, alvo.fazenda_id, alvo.sub_area_id)
+}
+
+/// Trava a árvore do alvo: sub-áreas, fazendas e empresa, cada nível em ordem de id. É a mesma ordem das funções de
+/// convite (0013/0016), para arquivar e cancelar/reenviar convite não formarem ciclo; o alvo e os filhos entram na
+/// mesma sequência. Sob a RLS, a política restritiva filtra as linhas: quem não tem a ação lê zero linha e sai como
+/// inexistente.
+async fn travar_arvore(
+    tx: &mut Transaction<'_, Postgres>,
+    alvo: &AlvoLocal,
+) -> Result<(), ErroCadastro> {
+    match alvo.tipo {
+        TipoAlvo::Empresa => {
+            let _: Vec<i64> = sqlx::query_scalar(
+                "SELECT id FROM app.sub_area WHERE empresa_id=$1 ORDER BY id FOR NO KEY UPDATE",
+            )
+            .bind(alvo.empresa_id)
+            .fetch_all(&mut **tx)
+            .await?;
+            let _: Vec<i64> = sqlx::query_scalar(
+                "SELECT id FROM app.fazenda WHERE empresa_id=$1 ORDER BY id FOR NO KEY UPDATE",
+            )
+            .bind(alvo.empresa_id)
+            .fetch_all(&mut **tx)
+            .await?;
+            let empresa: Option<i64> =
+                sqlx::query_scalar("SELECT id FROM app.empresa WHERE id=$1 FOR NO KEY UPDATE")
+                    .bind(alvo.id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            linha_travada(empresa)?;
+        }
+        TipoAlvo::Fazenda => {
+            let _: Vec<i64> = sqlx::query_scalar(
+                "SELECT id FROM app.sub_area
+                  WHERE empresa_id=$1 AND fazenda_id=$2 ORDER BY id FOR NO KEY UPDATE",
+            )
+            .bind(alvo.empresa_id)
+            .bind(alvo.id)
+            .fetch_all(&mut **tx)
+            .await?;
+            let fazenda: Option<i64> =
+                sqlx::query_scalar("SELECT id FROM app.fazenda WHERE id=$1 FOR NO KEY UPDATE")
+                    .bind(alvo.id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            linha_travada(fazenda)?;
+        }
+        TipoAlvo::SubArea => {
+            let _: Vec<i64> = sqlx::query_scalar(
+                "WITH RECURSIVE ramo AS (
+                     SELECT id FROM app.sub_area
+                      WHERE id=$1 AND empresa_id=$2 AND fazenda_id=$3
+                     UNION ALL
+                     SELECT s.id FROM app.sub_area s JOIN ramo r ON s.pai_id = r.id
+                      WHERE s.empresa_id=$2 AND s.fazenda_id=$3
+                 )
+                 SELECT id FROM ramo ORDER BY id FOR NO KEY UPDATE",
+            )
+            .bind(alvo.id)
+            .bind(alvo.empresa_id)
+            .bind(alvo.fazenda_id)
+            .fetch_all(&mut **tx)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Estado de uma linha de território: arquivada_em preenchido e identificador do ato (texto).
+async fn estado_da_linha(
+    tx: &mut Transaction<'_, Postgres>,
+    sql: &'static str,
+    id: i64,
+) -> Result<(bool, Option<String>), ErroCadastro> {
+    let linha: Option<(bool, Option<String>)> = sqlx::query_as(sql)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    linha_travada(linha)
+}
+
+/// Se algum ancestral do alvo está arquivado (empresa, fazenda e, na sub-área, o ramo acima dela).
+async fn ancestral_arquivado(
+    tx: &mut Transaction<'_, Postgres>,
+    alvo: &AlvoLocal,
+) -> Result<bool, ErroCadastro> {
+    let ancestral: bool = match alvo.tipo {
+        TipoAlvo::Empresa => false,
+        TipoAlvo::Fazenda => sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM app.empresa WHERE id=$1 AND arquivada_em IS NOT NULL)",
+        )
+        .bind(alvo.empresa_id)
+        .fetch_one(&mut **tx)
+        .await?,
+        TipoAlvo::SubArea => {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM app.empresa WHERE id=$1 AND arquivada_em IS NOT NULL)
+                     OR EXISTS (SELECT 1 FROM app.fazenda WHERE id=$2 AND arquivada_em IS NOT NULL)
+                     OR EXISTS (
+                         WITH RECURSIVE acima AS (
+                             SELECT s.id, s.pai_id, s.arquivada_em
+                               FROM app.sub_area s
+                              WHERE s.id=$3 AND s.empresa_id=$1 AND s.fazenda_id=$2
+                             UNION ALL
+                             SELECT p.id, p.pai_id, p.arquivada_em
+                               FROM app.sub_area p JOIN acima a ON p.id = a.pai_id
+                              WHERE p.empresa_id=$1 AND p.fazenda_id=$2
+                         )
+                         SELECT 1 FROM acima WHERE arquivada_em IS NOT NULL AND id <> $3
+                     )",
+            )
+            .bind(alvo.empresa_id)
+            .bind(alvo.fazenda_id)
+            .bind(alvo.id)
+            .fetch_one(&mut **tx)
+            .await?
+        }
+    };
+    Ok(ancestral)
+}
+
+/// Estado do alvo depois das travas: arquivado nele mesmo, identificador do ato e se há ancestral arquivado.
+async fn estado_arquivamento(
+    tx: &mut Transaction<'_, Postgres>,
+    alvo: &AlvoLocal,
+) -> Result<(bool, Option<String>, bool), ErroCadastro> {
+    let (sql, id): (&'static str, i64) = match alvo.tipo {
+        TipoAlvo::Empresa => (
+            "SELECT arquivada_em IS NOT NULL, arquivamento::text FROM app.empresa WHERE id=$1",
+            alvo.id,
+        ),
+        TipoAlvo::Fazenda => (
+            "SELECT arquivada_em IS NOT NULL, arquivamento::text FROM app.fazenda WHERE id=$1",
+            alvo.id,
+        ),
+        TipoAlvo::SubArea => (
+            "SELECT arquivada_em IS NOT NULL, arquivamento::text FROM app.sub_area WHERE id=$1",
+            alvo.id,
+        ),
+    };
+    let (propria, ato) = estado_da_linha(tx, sql, id).await?;
+    let ancestral = ancestral_arquivado(tx, alvo).await?;
+    Ok((propria, ato, ancestral))
+}
+
+/// Ids ativos que o arquivamento atinge, incluindo o próprio alvo quando fazenda ou sub-área (Django `_afetados`).
+async fn filhos_ativos(
+    tx: &mut Transaction<'_, Postgres>,
+    alvo: &AlvoLocal,
+) -> Result<(Vec<i64>, Vec<i64>), ErroCadastro> {
+    let (fazendas, sub_areas): (Vec<i64>, Vec<i64>) = match alvo.tipo {
+        TipoAlvo::Empresa => {
+            let fazendas = sqlx::query_scalar(
+                "SELECT id FROM app.fazenda WHERE empresa_id=$1 AND arquivada_em IS NULL ORDER BY id",
+            )
+            .bind(alvo.empresa_id)
+            .fetch_all(&mut **tx)
+            .await?;
+            let sub_areas = sqlx::query_scalar(
+                "SELECT id FROM app.sub_area WHERE empresa_id=$1 AND arquivada_em IS NULL ORDER BY id",
+            )
+            .bind(alvo.empresa_id)
+            .fetch_all(&mut **tx)
+            .await?;
+            (fazendas, sub_areas)
+        }
+        TipoAlvo::Fazenda => {
+            let fazendas = sqlx::query_scalar(
+                "SELECT id FROM app.fazenda WHERE id=$1 AND arquivada_em IS NULL",
+            )
+            .bind(alvo.id)
+            .fetch_all(&mut **tx)
+            .await?;
+            let sub_areas = sqlx::query_scalar(
+                "SELECT id FROM app.sub_area
+                  WHERE empresa_id=$1 AND fazenda_id=$2 AND arquivada_em IS NULL ORDER BY id",
+            )
+            .bind(alvo.empresa_id)
+            .bind(alvo.id)
+            .fetch_all(&mut **tx)
+            .await?;
+            (fazendas, sub_areas)
+        }
+        TipoAlvo::SubArea => {
+            let sub_areas = sqlx::query_scalar(
+                "WITH RECURSIVE ramo AS (
+                     SELECT id, arquivada_em FROM app.sub_area
+                      WHERE id=$1 AND empresa_id=$2 AND fazenda_id=$3
+                     UNION ALL
+                     SELECT s.id, s.arquivada_em FROM app.sub_area s JOIN ramo r ON s.pai_id = r.id
+                      WHERE s.empresa_id=$2 AND s.fazenda_id=$3
+                 )
+                 SELECT id FROM ramo WHERE arquivada_em IS NULL ORDER BY id",
+            )
+            .bind(alvo.id)
+            .bind(alvo.empresa_id)
+            .bind(alvo.fazenda_id)
+            .fetch_all(&mut **tx)
+            .await?;
+            (Vec::new(), sub_areas)
+        }
+    };
+    Ok((fazendas, sub_areas))
+}
+
+fn efeitos_das_listas(
+    alvo: &AlvoLocal,
+    fazendas: &[i64],
+    sub_areas: &[i64],
+    convites: usize,
+) -> EfeitosArquivamento {
+    let fazendas = fazendas.len() as i64 - i64::from(alvo.tipo == TipoAlvo::Fazenda);
+    let sub_areas = sub_areas.len() as i64 - i64::from(alvo.tipo == TipoAlvo::SubArea);
+    EfeitosArquivamento {
+        fazendas,
+        sub_areas,
+        convites: convites as i64,
+    }
+}
+
+async fn convites_do_escopo(
+    tx: &mut Transaction<'_, Postgres>,
+    alvo: &AlvoLocal,
+    cancelar: bool,
+) -> Result<Vec<i64>, ErroCadastro> {
+    let (empresa_id, fazenda_id, sub_area_id) = ids_do_alvo_local(alvo);
+    let ids: Vec<i64> = if cancelar {
+        sqlx::query_scalar(
+            "SELECT app.convites_do_arquivamento($1, $2, $3, clock_timestamp(), true)",
+        )
+        .bind(empresa_id)
+        .bind(fazenda_id)
+        .bind(sub_area_id)
+        .fetch_one(&mut **tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT app.convites_do_arquivamento($1, $2, $3, clock_timestamp(), false)",
+        )
+        .bind(empresa_id)
+        .bind(fazenda_id)
+        .bind(sub_area_id)
+        .fetch_one(&mut **tx)
+        .await?
+    };
+    Ok(ids)
+}
+
+async fn agora_e_ato(tx: &mut Transaction<'_, Postgres>) -> Result<(String, String), ErroCadastro> {
+    let (agora, ato): (String, String) =
+        sqlx::query_as("SELECT clock_timestamp()::text, gen_random_uuid()::text")
+            .fetch_one(&mut **tx)
+            .await?;
+    Ok((agora, ato))
+}
+
+async fn gravar_ato_arquivamento(
+    tx: &mut Transaction<'_, Postgres>,
+    alvo: &AlvoLocal,
+    fazendas: &[i64],
+    sub_areas: &[i64],
+    solicitante: i64,
+    agora: &str,
+    ato: &str,
+) -> Result<(), ErroCadastro> {
+    if !fazendas.is_empty() {
+        sqlx::query(
+            "UPDATE app.fazenda
+                SET arquivada_em = $2::timestamptz, arquivada_por_id = $3, arquivamento = $4::uuid
+              WHERE id = ANY($1)",
+        )
+        .bind(fazendas)
+        .bind(agora)
+        .bind(solicitante)
+        .bind(ato)
+        .execute(&mut **tx)
+        .await?;
+    }
+    if !sub_areas.is_empty() {
+        sqlx::query(
+            "UPDATE app.sub_area
+                SET arquivada_em = $2::timestamptz, arquivada_por_id = $3, arquivamento = $4::uuid
+              WHERE id = ANY($1)",
+        )
+        .bind(sub_areas)
+        .bind(agora)
+        .bind(solicitante)
+        .bind(ato)
+        .execute(&mut **tx)
+        .await?;
+    }
+    if alvo.tipo == TipoAlvo::Empresa {
+        sqlx::query(
+            "UPDATE app.empresa
+                SET arquivada_em = $2::timestamptz, arquivada_por_id = $3, arquivamento = $4::uuid
+              WHERE id = $1",
+        )
+        .bind(alvo.id)
+        .bind(agora)
+        .bind(solicitante)
+        .bind(ato)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn arquivar_alvo(
+    tx: &mut Transaction<'_, Postgres>,
+    solicitante: i64,
+    alvo: &AlvoLocal,
+    efeitos_esperados: Option<EfeitosArquivamento>,
+) -> Result<bool, ErroCadastro> {
+    let (alvo_dom, autorizacao) =
+        carregar_alvo(tx, solicitante, alvo_de_dominio(alvo, false)).await?;
+    decidir(solicitante, Acao::Arquivar, alvo_dom, &autorizacao)?;
+    let (fazendas, sub_areas) = filhos_ativos(tx, alvo).await?;
+    let convites = convites_do_escopo(tx, alvo, true).await?;
+    let efeitos = efeitos_das_listas(alvo, &fazendas, &sub_areas, convites.len());
+    if let Some(esperados) = efeitos_esperados
+        && esperados != efeitos
+    {
+        return Ok(false);
+    }
+    let (agora, ato) = agora_e_ato(tx).await?;
+    gravar_ato_arquivamento(tx, alvo, &fazendas, &sub_areas, solicitante, &agora, &ato).await?;
+    let mut detalhes = Map::new();
+    detalhes.insert("arquivamento".to_owned(), Value::from(ato));
+    detalhes.insert("convites_invalidados".to_owned(), Value::from(convites));
+    registrar_auditoria_com_alvo(
+        tx,
+        Some(solicitante),
+        "territorio_arquivado",
+        detalhes,
+        AuditoriaDoAlvo::de(alvo),
+    )
+    .await?;
+    Ok(true)
+}
+
+async fn restaurar_empresa(
+    tx: &mut Transaction<'_, Postgres>,
+    alvo: &AlvoLocal,
+    ato: &str,
+) -> Result<(), ErroCadastro> {
+    for sql in [
+        "UPDATE app.fazenda
+            SET arquivada_em = NULL, arquivada_por_id = NULL, arquivamento = NULL
+          WHERE empresa_id = $1 AND arquivamento = $2::uuid",
+        "UPDATE app.sub_area
+            SET arquivada_em = NULL, arquivada_por_id = NULL, arquivamento = NULL
+          WHERE empresa_id = $1 AND arquivamento = $2::uuid",
+        "UPDATE app.empresa
+            SET arquivada_em = NULL, arquivada_por_id = NULL, arquivamento = NULL
+          WHERE id = $1 AND arquivamento = $2::uuid",
+    ] {
+        sqlx::query(sql)
+            .bind(alvo.empresa_id)
+            .bind(ato)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn restaurar_fazenda(
+    tx: &mut Transaction<'_, Postgres>,
+    alvo: &AlvoLocal,
+    ato: &str,
+) -> Result<(), ErroCadastro> {
+    sqlx::query(
+        "UPDATE app.sub_area
+            SET arquivada_em = NULL, arquivada_por_id = NULL, arquivamento = NULL
+          WHERE empresa_id = $1 AND fazenda_id = $2 AND arquivamento = $3::uuid",
+    )
+    .bind(alvo.empresa_id)
+    .bind(alvo.id)
+    .bind(ato)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE app.fazenda
+            SET arquivada_em = NULL, arquivada_por_id = NULL, arquivamento = NULL
+          WHERE id = $1 AND arquivamento = $2::uuid",
+    )
+    .bind(alvo.id)
+    .bind(ato)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn restaurar_subarea(
+    tx: &mut Transaction<'_, Postgres>,
+    alvo: &AlvoLocal,
+    ato: &str,
+) -> Result<(), ErroCadastro> {
+    sqlx::query(
+        "WITH RECURSIVE ramo AS (
+             SELECT id FROM app.sub_area
+              WHERE id=$1 AND empresa_id=$2 AND fazenda_id=$3
+             UNION ALL
+             SELECT s.id FROM app.sub_area s JOIN ramo r ON s.pai_id = r.id
+              WHERE s.empresa_id=$2 AND s.fazenda_id=$3
+         )
+         UPDATE app.sub_area s
+            SET arquivada_em = NULL, arquivada_por_id = NULL, arquivamento = NULL
+          WHERE s.id IN (SELECT id FROM ramo) AND s.arquivamento = $4::uuid",
+    )
+    .bind(alvo.id)
+    .bind(alvo.empresa_id)
+    .bind(alvo.fazenda_id)
+    .bind(ato)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn desarquivar_alvo(
+    tx: &mut Transaction<'_, Postgres>,
+    solicitante: i64,
+    alvo: &AlvoLocal,
+) -> Result<(), ErroCadastro> {
+    let (propria, ato, ancestral) = estado_arquivamento(tx, alvo).await?;
+    let (alvo_dom, autorizacao) =
+        carregar_alvo(tx, solicitante, alvo_de_dominio(alvo, false)).await?;
+    decidir(solicitante, Acao::Desarquivar, alvo_dom, &autorizacao)?;
+    validar_desarquivamento(propria, ancestral).map_err(ErroCadastro::Dominio)?;
+    let ato = ato.ok_or(ErroCadastro::Dominio(ErroTerritorio::NaoArquivado))?;
+    match alvo.tipo {
+        TipoAlvo::Empresa => restaurar_empresa(tx, alvo, &ato).await?,
+        TipoAlvo::Fazenda => restaurar_fazenda(tx, alvo, &ato).await?,
+        TipoAlvo::SubArea => restaurar_subarea(tx, alvo, &ato).await?,
+    }
+    let mut detalhes = Map::new();
+    detalhes.insert("arquivamento".to_owned(), Value::from(ato));
+    registrar_auditoria_com_alvo(
+        tx,
+        Some(solicitante),
+        "territorio_desarquivado",
+        detalhes,
+        AuditoriaDoAlvo::de(alvo),
+    )
+    .await?;
+    Ok(())
+}
+
+struct AuditoriaDoAlvo;
+impl AuditoriaDoAlvo {
+    fn de(alvo: &AlvoLocal) -> AlvoAuditoria<'_> {
+        AlvoAuditoria {
+            tipo: alvo.tipo.nome(),
+            id: alvo.id,
+            empresa_id: Some(alvo.empresa_id),
+            fazenda_id: alvo.fazenda_id,
+            sub_area_id: alvo.sub_area_id,
+        }
+    }
+}
+
+/// Arquiva a empresa, a fazenda ou a sub-área em cascata (D082, R3): trava a árvore na ordem fixa, decide `arquivar`
+/// na única `pode()`, cancela os convites pendentes do escopo na mesma transação, marca raiz e filhos ativos com o
+/// mesmo `arquivamento` e audita. Se `efeitos_esperados` veio da tela e o que o ato atinge mudou, devolve
+/// `EfeitosMudaram` e nada fica gravado.
+pub async fn arquivar(
+    pool: &PgPool,
+    solicitante: i64,
+    segredo: &[u8],
+    tipo: TipoAlvo,
+    id: i64,
+    efeitos_esperados: Option<EfeitosArquivamento>,
+) -> Result<(), ErroCadastro> {
+    let mut tx = transacao_do_solicitante(pool, solicitante, segredo).await?;
+    let alvo = ler_alvo(&mut tx, tipo, id).await?;
+    travar_arvore(&mut tx, &alvo).await?;
+    if !arquivar_alvo(&mut tx, solicitante, &alvo, efeitos_esperados).await? {
+        tx.rollback().await?;
+        return Err(ErroCadastro::EfeitosMudaram);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Desarquiva o alvo e só os filhos com o mesmo identificador de ato (R3, D082). Recusa alvo não arquivado,
+/// ancestral arquivado e nome já ocupado por irmão ativo. Convite invalidado no arquivamento não volta.
+pub async fn desarquivar(
+    pool: &PgPool,
+    solicitante: i64,
+    segredo: &[u8],
+    tipo: TipoAlvo,
+    id: i64,
+) -> Result<(), ErroCadastro> {
+    let mut tx = transacao_do_solicitante(pool, solicitante, segredo).await?;
+    let alvo = ler_alvo(&mut tx, tipo, id).await?;
+    travar_arvore(&mut tx, &alvo).await?;
+    desarquivar_alvo(&mut tx, solicitante, &alvo).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Dados da tela de confirmação (GET): nome, tipo, situação e efeitos que o arquivamento atinge. Arquivar exige
+/// `arquivar` no alvo; desarquivar exige `desarquivar` no alvo. A recusa por estado fica no POST, como no Django.
+pub async fn confirmar_arquivamento(
+    pool: &PgPool,
+    solicitante: i64,
+    segredo: &[u8],
+    tipo: TipoAlvo,
+    id: i64,
+    operacao: OperacaoArquivamento,
+) -> Result<ConfirmacaoArquivamento, ErroCadastro> {
+    let mut tx = transacao_do_solicitante(pool, solicitante, segredo).await?;
+    let alvo = ler_alvo(&mut tx, tipo, id).await?;
+    let (propria, _ato, _ancestral) = estado_arquivamento(&mut tx, &alvo).await?;
+    let (alvo_dom, autorizacao) =
+        carregar_alvo(&mut tx, solicitante, alvo_de_dominio(&alvo, false)).await?;
+    let efeitos = match operacao {
+        OperacaoArquivamento::Arquivar => {
+            decidir(solicitante, Acao::Arquivar, alvo_dom, &autorizacao)?;
+            let (fazendas, sub_areas) = filhos_ativos(&mut tx, &alvo).await?;
+            let convites = convites_do_escopo(&mut tx, &alvo, false).await?;
+            efeitos_das_listas(&alvo, &fazendas, &sub_areas, convites.len())
+        }
+        OperacaoArquivamento::Desarquivar => {
+            decidir(solicitante, Acao::Desarquivar, alvo_dom, &autorizacao)?;
+            EfeitosArquivamento::default()
+        }
+    };
+    tx.commit().await?;
+    Ok(ConfirmacaoArquivamento {
+        id: alvo.id,
+        nome: alvo.nome,
+        tipo,
+        arquivada: propria,
+        efeitos,
+    })
 }

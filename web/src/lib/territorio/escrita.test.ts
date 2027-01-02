@@ -20,13 +20,13 @@ const escopo = {
 		{
 			id: 10,
 			nome: 'Empresa <b>x</b>',
-			menu: { pessoas: false, cargos: false, categorias: false, nova_fazenda: false, editar_empresa: false, novo_cartorio: false },
-			fazendas: [{ id: 20, nome: 'Fazenda A', municipio: null, menu: { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false, tornar_revisao_vigente: false, camadas_pendentes: false } }]
+			menu: { pessoas: false, cargos: false, categorias: false, nova_fazenda: false, editar_empresa: false, novo_cartorio: false, arquivar: false },
+			fazendas: [{ id: 20, nome: 'Fazenda A', municipio: null, menu: { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false, tornar_revisao_vigente: false, camadas_pendentes: false, arquivar: false } }]
 		},
 		{
 			id: 11,
 			nome: 'Outra',
-			menu: { pessoas: false, cargos: false, categorias: false, nova_fazenda: false, editar_empresa: false, novo_cartorio: false },
+			menu: { pessoas: false, cargos: false, categorias: false, nova_fazenda: false, editar_empresa: false, novo_cartorio: false, arquivar: false },
 			fazendas: []
 		}
 	]

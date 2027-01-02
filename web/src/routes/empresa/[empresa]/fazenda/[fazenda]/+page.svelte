@@ -33,7 +33,7 @@
 	import { alertasPorVisibilidade, dataDaAreaBr, detalheDaCamada, textoDaMetaDaFazenda } from '../../../../../lib/mapa/modelo';
 	import { comPrazo, FALHA_CAMADAS, TEMPO_LIMITE_CAMADAS_MS } from '../../../../../lib/mapa/prazo';
 	import { erroDoMapaEhFatal } from '../../../../../lib/mapa/erro';
-	import { alternarAberto, contarSubareas, lerArvore, lerNivelUm, textoDoSubtituloDivisao, type NoArvore } from '../../../../../lib/mapa/arvore';
+	import { alternarAberto, contarSubareas, lerArquivadas, lerArvore, lerNivelUm, textoDoSubtituloDivisao, type NoArvore, type SubareaArquivada } from '../../../../../lib/mapa/arvore';
 	import { geolocalizacaoDisponivel, MENSAGEM_SEM_POSICAO, pedirPosicao } from '../../../../../lib/mapa/posicao';
 	import { LOGO_GOOGLE } from '../../../../../lib/mapa/logo';
 	import { abasDaFazenda, lerAba } from '../../../../../lib/mapa/abas';
@@ -83,6 +83,7 @@
 	let titulo = $state('Mapa da fazenda');
 	// Nome da empresa da trilha: vem do /escopo (o catálogo da fazenda não traz o nome da empresa). Vazio = "Sem informação".
 	let nomeEmpresa = $state('');
+	let podeArquivarFazenda = $state(false);
 	// Trilha do topo da casca (texto, sem link, como casca.html:60): empresa e fazenda. Sem nome da empresa, "Sem informação".
 	$effect(() => {
 		definirTrilhaDoTopo([semInformacao(nomeEmpresa), titulo]);
@@ -105,6 +106,7 @@
 	let semPermissao = $state(false);
 	let avisoCopia = $state('');
 	let arvore = $state<NoArvore[]>([]);
+	let arquivadas = $state<SubareaArquivada[]>([]);
 	let estadoArvore = $state<'carregando' | 'pronta' | 'erro'>('carregando');
 	// Nível 1 da Divisão (Django fazenda.py:130): nome configurado e quantas sub-áreas são desse nível. Vem de /arvore.
 	let nivelUm = $state<{ nome: string; quantidade: number } | null>(null);
@@ -371,10 +373,12 @@
 	}
 
 	// Falha no /escopo deixa "Sem informação" na trilha: o nome vem de outra rota e não derruba a página.
-	async function carregarNomeEmpresa(empresaId: string) {
+	async function carregarNomeEmpresa(empresaId: string, fazendaId: string) {
 		const resultado = await buscarEscopo();
 		const empresa = resultado.ok ? resultado.empresas.find((item) => String(item.id) === empresaId) : undefined;
 		nomeEmpresa = empresa ? empresa.nome : '';
+		const fazenda = empresa?.fazendas.find((item) => String(item.id) === fazendaId);
+		podeArquivarFazenda = fazenda?.menu.arquivar === true;
 	}
 
 	// Ficha em folha (abaixo de 48 rem): fechar limpa a seleção; a ficha é derivada de fichaBruta.
@@ -546,6 +550,7 @@ function fundoNeutro() {
 			if (!resposta.ok) throw new Error('arvore indisponivel');
 			const corpo: unknown = await resposta.json();
 			arvore = lerArvore(corpo);
+			arquivadas = lerArquivadas(corpo);
 			nivelUm = lerNivelUm(corpo);
 			estadoArvore = 'pronta';
 		} catch {
@@ -598,7 +603,7 @@ function fundoNeutro() {
 		dados = dadosLidos;
 		camadas = renumerar(camadasOrdenadas(catalogoLido.camadas));
 		titulo = catalogoLido.fazenda.nome;
-		void carregarNomeEmpresa(empresa);
+		void carregarNomeEmpresa(empresa, fazenda);
 		instalarCamadas(mapaAtual);
 		instalarAlertasNoMapa(mapaAtual, dadosLidos.alertas);
 		mapaAtual.on('click', async (evento) => {
@@ -738,6 +743,9 @@ function fundoNeutro() {
 				<p class="ag-fazenda-meta">{textoDaMetaDaFazenda(catalogo)}</p>
 			</div>
 			<div class="ag-fazenda-acoes">
+				{#if podeArquivarFazenda && idsDaFazenda}
+					<a class="ag-botao" data-variante="secundario" data-tamanho="md" href={`/empresa/${idsDaFazenda.empresa}/fazenda/${idsDaFazenda.fazenda}/arquivar`}>Arquivar fazenda</a>
+				{/if}
 				<button id="compartilhar" class="ag-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={copiarLink}><Icone nome="share-2" />Compartilhar</button>
 				<p id="aviso-copia" role="status" aria-live="polite">{avisoCopia}</p>
 			</div>
@@ -974,6 +982,38 @@ function fundoNeutro() {
 		{:else}
 			{#if nivelUm}<p class="estado-divisao">{textoDoSubtituloDivisao(nivelUm.nome, nivelUm.quantidade, totalSubareas)}</p>{/if}
 			{@render arvoreDeNos(arvore)}
+		{/if}
+		{#if arquivadas.length > 0}
+			<section class="ag-painel" id="painel-arquivadas">
+				<header class="ag-painel-topo"><div><h2>Arquivadas</h2></div></header>
+				<div class="ag-painel-corpo">
+					<div class="ag-tabela-wrap">
+						<table class="ag-tabela ag-tabela-arquivadas">
+							<caption class="so-leitor">Sub-áreas arquivadas</caption>
+							<tbody>
+								{#each arquivadas as item (item.id)}
+									<tr>
+										<td>
+											<div class="ag-celula-principal">
+												{#if idsDaFazenda}
+													<a href={urlDaSubarea(idsDaFazenda.empresa, idsDaFazenda.fazenda, item.id)}>{item.nome}</a>
+												{:else}
+													<span>{item.nome}</span>
+												{/if}
+											</div>
+										</td>
+										<td class="ag-celula-acoes">
+											{#if item.podeDesarquivar && idsDaFazenda}
+												<a class="ag-botao" data-variante="secundario" data-tamanho="sm" href={`/empresa/${idsDaFazenda.empresa}/fazenda/${idsDaFazenda.fazenda}/sub-area/${item.id}/desarquivar`}>Desarquivar</a>
+											{/if}
+										</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			</section>
 		{/if}
 		<section id="ficha-area" aria-label="Ficha da área" class="ficha-area">
 			{#if areaEscolhida === null}

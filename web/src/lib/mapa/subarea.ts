@@ -28,7 +28,7 @@ export type DadosSubarea = {
 	nomeNivel: string | null;
 	paiId: number | null;
 	arquivada: boolean;
-	menu: { cadastrarDentro: boolean };
+	menu: { cadastrarDentro: boolean; renomear: boolean; arquivar: boolean; desarquivar: boolean };
 	dentro: NoArvore[];
 };
 
@@ -48,7 +48,10 @@ export function lerDadosSubarea(valor: unknown): DadosSubarea {
 		(valor.pai_id !== null && typeof valor.pai_id !== 'number') ||
 		typeof valor.arquivada !== 'boolean' ||
 		!objeto(valor.menu) ||
-		typeof valor.menu.cadastrar_dentro !== 'boolean'
+		typeof valor.menu.cadastrar_dentro !== 'boolean' ||
+		typeof valor.menu.renomear !== 'boolean' ||
+		typeof valor.menu.arquivar !== 'boolean' ||
+		typeof valor.menu.desarquivar !== 'boolean'
 	) {
 		throw new Error('sub-área fora da forma');
 	}
@@ -59,7 +62,12 @@ export function lerDadosSubarea(valor: unknown): DadosSubarea {
 		nomeNivel: valor.nome_nivel,
 		paiId: valor.pai_id,
 		arquivada: valor.arquivada,
-		menu: { cadastrarDentro: valor.menu.cadastrar_dentro },
+		menu: {
+			cadastrarDentro: valor.menu.cadastrar_dentro,
+			renomear: valor.menu.renomear,
+			arquivar: valor.menu.arquivar,
+			desarquivar: valor.menu.desarquivar
+		},
 		dentro: lerArvore({ arvore: valor.arvore })
 	};
 }

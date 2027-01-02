@@ -84,6 +84,20 @@ const ROTAS_DO_SERVIDOR: RotaDoServidor[] = [
 	{ caminho: '/fazenda/{fazenda_id}/renomear', metodos: 'POST' },
 	{ caminho: '/fazenda/{fazenda_id}/sub-areas', metodos: 'POST' },
 	{ caminho: '/sub-area/{sub_area_id}/renomear', metodos: 'POST' },
+	{ caminho: '/empresa/{empresa_id}/arquivar', metodos: 'GET,POST' },
+	{ caminho: '/empresa/{empresa_id}/desarquivar', metodos: 'GET,POST' },
+	{ caminho: '/empresa/{empresa_id}/arquivar/dados', metodos: 'GET' },
+	{ caminho: '/empresa/{empresa_id}/desarquivar/dados', metodos: 'GET' },
+	{ caminho: '/fazenda/{fazenda_id}/arquivar', metodos: 'POST' },
+	{ caminho: '/fazenda/{fazenda_id}/desarquivar', metodos: 'POST' },
+	{ caminho: '/fazenda/{fazenda_id}/arquivar/dados', metodos: 'GET' },
+	{ caminho: '/fazenda/{fazenda_id}/desarquivar/dados', metodos: 'GET' },
+	{ caminho: '/sub-area/{sub_area_id}/arquivar', metodos: 'POST' },
+	{ caminho: '/sub-area/{sub_area_id}/desarquivar', metodos: 'POST' },
+	{ caminho: '/sub-area/{sub_area_id}/arquivar/dados', metodos: 'GET' },
+	{ caminho: '/sub-area/{sub_area_id}/desarquivar/dados', metodos: 'GET' },
+	{ caminho: '/arquivadas', metodos: 'GET' },
+	{ caminho: '/arquivadas/dados', metodos: 'GET' },
 	{ caminho: '/convites', metodos: 'GET,POST' },
 	{ caminho: '/convites/{convite_id}/aceitar', metodos: 'POST' },
 	{ caminho: '/convites/{convite_id}/recusar', metodos: 'POST' },
@@ -119,7 +133,11 @@ const ROTAS_DO_SERVIDOR: RotaDoServidor[] = [
 	{ caminho: '/matricula/{matricula_id}/ajustar', metodos: 'GET' },
 	{ caminho: '/matricula/{matricula_id}/tornar-vigente', metodos: 'GET' },
 	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/pendencias-camadas', metodos: 'GET' },
-	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/camadas-pendentes', metodos: 'GET' }
+	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/camadas-pendentes', metodos: 'GET' },
+	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/arquivar', metodos: 'GET' },
+	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/desarquivar', metodos: 'GET' },
+	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/sub-area/{sub_area_id}/arquivar', metodos: 'GET' },
+	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/sub-area/{sub_area_id}/desarquivar', metodos: 'GET' }
 ];
 
 // Páginas que o Rust serve de propósito (a casca do build, com acesso conferido no servidor), iguais em origin/dev.
@@ -139,7 +157,14 @@ const EXCECOES_DE_PROPOSITO = [
 	'/empresa/[empresa]/fazenda/[fazenda]/sub-area/[sub_area]/renomear',
 	'/matricula/[matricula]/ajustar',
 	'/matricula/[matricula]/tornar-vigente',
-	'/empresa/[empresa]/fazenda/[fazenda]/camadas-pendentes'
+	'/empresa/[empresa]/fazenda/[fazenda]/camadas-pendentes',
+	'/arquivadas',
+	'/empresa/[empresa]/arquivar',
+	'/empresa/[empresa]/desarquivar',
+	'/empresa/[empresa]/fazenda/[fazenda]/arquivar',
+	'/empresa/[empresa]/fazenda/[fazenda]/desarquivar',
+	'/empresa/[empresa]/fazenda/[fazenda]/sub-area/[sub_area]/arquivar',
+	'/empresa/[empresa]/fazenda/[fazenda]/sub-area/[sub_area]/desarquivar'
 ];
 
 const RAIZ_DAS_ROTAS = fileURLToPath(new URL('../../routes', import.meta.url));

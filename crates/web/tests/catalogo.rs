@@ -344,7 +344,7 @@ async fn arvore_de_fazenda_ativa_esconde_sub_area_arquivada_e_descendentes() {
         json_da(requisitar(&app, Some(&cookie), "GET", "/empresa/10/fazenda/20/arvore").await)
             .await;
     assert_eq!(status, StatusCode::OK);
-    let texto = serde_json::to_string(&corpo).unwrap();
+    let texto = serde_json::to_string(&corpo["arvore"]).unwrap();
     assert!(
         texto.contains("Subarea Sintetica Raiz"),
         "raiz ativa continua"
@@ -356,6 +356,10 @@ async fn arvore_de_fazenda_ativa_esconde_sub_area_arquivada_e_descendentes() {
     assert!(
         !texto.contains("Subarea Sintetica Neta"),
         "descendente de arquivada também some"
+    );
+    assert_eq!(
+        corpo["arquivadas"][0]["id"], 101,
+        "a arquivada vai para o painel Arquivadas"
     );
     common::limpar(&base, &nome).await;
     pool.close().await;
@@ -805,7 +809,7 @@ async fn sub_area_arquivada_sai_da_arvore_com_as_descendentes() {
         json_da(requisitar(&app, Some(&cookie), "GET", "/empresa/10/fazenda/20/arvore").await)
             .await;
     assert_eq!(status, StatusCode::OK);
-    let texto = serde_json::to_string(&corpo).unwrap();
+    let texto = serde_json::to_string(&corpo["arvore"]).unwrap();
     assert!(texto.contains("Subarea Sintetica Raiz"), "{texto}");
     assert!(
         !texto.contains("Subarea Sintetica Filha"),
@@ -814,6 +818,10 @@ async fn sub_area_arquivada_sai_da_arvore_com_as_descendentes() {
     assert!(
         !texto.contains("Subarea Sintetica Neta"),
         "descendente de arquivada apareceu na árvore: {texto}"
+    );
+    assert_eq!(
+        corpo["arquivadas"][0]["id"], 101,
+        "a arquivada vai para o painel Arquivadas"
     );
     common::limpar(&base, &nome).await;
     pool.close().await;
