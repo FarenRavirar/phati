@@ -480,7 +480,7 @@ function analisarBlocosToml(texto, arquivo = 'config.toml') {
   const normalizado = tirarQuebrasFinais(String(texto).replaceAll('\r\n', '\n'));
   const linhas = normalizado === '' ? [] : normalizado.split('\n');
   const blocos = [];
-  let atual = { cabecalho: null, cabecalhoId: null, cabecalhoArray: false, linhas: [], entradas: [] };
+  let atual = { cabecalho: null, cabecalhoId: '', cabecalhoArray: false, linhas: [], entradas: [] };
   const adicionarEntrada = (chave, linhasEntrada, segmentos = null) => {
     atual.entradas.push({ chave, segmentos, linhas: linhasEntrada });
     atual.linhas.push(...linhasEntrada);
