@@ -25,6 +25,25 @@ pub enum ErroTerritorio {
     NivelMaximo,
     /// Nível fora de 1 a 3.
     NivelInvalido,
+    /// Desarquivar alvo que não está arquivado (Django `nao_arquivado`).
+    NaoArquivado,
+    /// Desarquivar alvo cujo ancestral segue arquivado (Django `ancestral_arquivado`).
+    AncestralArquivado,
+}
+
+/// Estado do desarquivamento: o próprio alvo tem de estar arquivado e nenhum ancestral pode estar arquivado
+/// (Django `cadastro.desarquivar`, `:305-309`). Ordem e mensagens iguais às do Django.
+pub fn validar_desarquivamento(
+    propria_arquivada: bool,
+    ancestral_arquivado: bool,
+) -> Result<(), ErroTerritorio> {
+    if !propria_arquivada {
+        return Err(ErroTerritorio::NaoArquivado);
+    }
+    if ancestral_arquivado {
+        return Err(ErroTerritorio::AncestralArquivado);
+    }
+    Ok(())
 }
 
 /// Indica se o texto contém uma tag HTML reconhecível (`<tag>`, `</tag>`, `<!-- -->`, `<? ?>` ou `<>`).
@@ -88,6 +107,8 @@ impl std::fmt::Display for ErroTerritorio {
             Self::PaiDeOutraFazenda => write!(f, "o pai da sub-área é de outra fazenda"),
             Self::NivelMaximo => write!(f, "a sub-área passaria do nível {NIVEL_MAXIMO}"),
             Self::NivelInvalido => write!(f, "nível fora de 1 a {NIVEL_MAXIMO}"),
+            Self::NaoArquivado => write!(f, "O item não está arquivado."),
+            Self::AncestralArquivado => write!(f, "Desarquive o item de cima antes."),
         }
     }
 }
@@ -258,6 +279,24 @@ mod tests {
         assert_eq!(
             nivel_da_sub_area(2, Some(outra)),
             Err(ErroTerritorio::PaiDeOutraFazenda)
+        );
+    }
+
+    #[test]
+    fn desarquivar_exige_alvo_arquivado_e_sem_ancestral_arquivado() {
+        assert_eq!(validar_desarquivamento(true, false), Ok(()));
+        assert_eq!(
+            validar_desarquivamento(false, false),
+            Err(ErroTerritorio::NaoArquivado)
+        );
+        assert_eq!(
+            validar_desarquivamento(true, true),
+            Err(ErroTerritorio::AncestralArquivado)
+        );
+        assert_eq!(
+            validar_desarquivamento(false, true),
+            Err(ErroTerritorio::NaoArquivado),
+            "o não arquivado vem antes do ancestral, como no Django"
         );
     }
 

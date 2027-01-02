@@ -267,3 +267,128 @@ async fn indices_de_escopo_busca_e_gist_existem_e_aparecem_no_explain() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+async fn token_csrf(app: &Router, cookie: &str) -> String {
+    let resposta = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/entrar")
+                .header(header::ACCEPT, "application/json")
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let corpo = to_bytes(resposta.into_body(), 64 * 1024).await.unwrap();
+    common::token_do_json(core::str::from_utf8(&corpo).unwrap())
+}
+
+async fn contar_consultas_post(
+    app: &Router,
+    cookie: &str,
+    token: &str,
+    uri: &str,
+    corpo: &str,
+) -> usize {
+    CONSULTAS.store(0, Ordering::SeqCst);
+    let resposta = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, corpo.len().to_string())
+                .header(header::ORIGIN, "https://exemplo.test")
+                .header(header::COOKIE, cookie)
+                .header("x-csrf-token", token)
+                .body(Body::from(corpo.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resposta.status(), StatusCode::OK, "{uri}");
+    CONSULTAS.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // mede as quatro contagens no mesmo cenário controlado
+async fn arquivar_desarquivar_em_cascata_e_arquivadas_tem_contagem_de_consultas_fixa() {
+    let _guarda = SERIALIZACAO.lock().await;
+    instalar_contador();
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    sqlx::raw_sql(
+        "INSERT INTO app.cargo_permissao (cargo_id, permissao_id)
+             SELECT 40, id FROM app.permissao WHERE chave IN ('arquivar', 'desarquivar')
+             ON CONFLICT DO NOTHING;
+         INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id)
+             VALUES (69, 30, 10, NULL, NULL, 40) ON CONFLICT DO NOTHING;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    let token = token_csrf(&app, &cookie).await;
+
+    let _ = obter(&app, &cookie, "/fazenda/20/arquivar/dados").await;
+    let _ = obter(&app, &cookie, "/arquivadas/dados?pagina=1").await;
+    let confirmacao_pequena = contar_consultas(&app, &cookie, "/fazenda/20/arquivar/dados").await;
+    let arquivadas_pequena = contar_consultas(&app, &cookie, "/arquivadas/dados?pagina=1").await;
+    let arquivar_pequena = contar_consultas_post(
+        &app,
+        &cookie,
+        &token,
+        "/fazenda/20/arquivar",
+        r#"{"efeitos":[0,4,0]}"#,
+    )
+    .await;
+    let desarquivar_pequena =
+        contar_consultas_post(&app, &cookie, &token, "/fazenda/20/desarquivar", "{}").await;
+
+    inserir_subareas(&pool, 400, 20).await;
+    for n in 0..30 {
+        sqlx::query(
+            "INSERT INTO app.fazenda (empresa_id, nome, municipio, arquivada_em, arquivada_por_id, arquivamento)
+             VALUES (10, $1, '', now(), 30, gen_random_uuid())",
+        )
+        .bind(format!("Velha Consulta {n:02}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        contar_consultas(&app, &cookie, "/fazenda/20/arquivar/dados").await,
+        confirmacao_pequena,
+        "confirmação não pode crescer com o número de sub-áreas"
+    );
+    assert_eq!(
+        contar_consultas(&app, &cookie, "/arquivadas/dados?pagina=1").await,
+        arquivadas_pequena,
+        "lista de arquivadas não pode crescer com o número de linhas"
+    );
+    assert_eq!(
+        contar_consultas_post(
+            &app,
+            &cookie,
+            &token,
+            "/fazenda/20/arquivar",
+            r#"{"efeitos":[0,24,0]}"#
+        )
+        .await,
+        arquivar_pequena,
+        "cascata de arquivar não pode virar laço por filho"
+    );
+    assert_eq!(
+        contar_consultas_post(&app, &cookie, &token, "/fazenda/20/desarquivar", "{}").await,
+        desarquivar_pequena,
+        "cascata de desarquivar não pode virar laço por filho"
+    );
+    let (_, pagina) = obter(&app, &cookie, "/arquivadas/dados?pagina=1").await;
+    let pagina: serde_json::Value = serde_json::from_slice(&pagina).unwrap();
+    assert_eq!(pagina["itens"].as_array().unwrap().len(), 25);
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

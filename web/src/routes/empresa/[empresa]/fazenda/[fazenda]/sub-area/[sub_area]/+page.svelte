@@ -20,6 +20,9 @@
 	const urlFazenda = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}?aba=divisao` : '/');
 	// Renomear sub-área (spec 022): rota do cliente, sem recarga (o servidor não serve GET dela).
 	const urlRenomear = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}/sub-area/${ids.subArea}/renomear` : '/');
+	// Arquivar e desarquivar a sub-área: telas do cliente, sem recarga (o servidor só confere no POST).
+	const urlArquivar = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}/sub-area/${ids.subArea}/arquivar` : '/');
+	const urlDesarquivar = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}/sub-area/${ids.subArea}/desarquivar` : '/');
 	// "Cadastrar dentro desta" leva o pai preenchido, como o Django (`?pai={alvo.pk}`, territorio_paginas.py:92).
 	const urlNovaSubarea = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}/nova-sub-area?pai=${ids.subArea}` : '/');
 	// "Voltar à fazenda" abre a fazenda como o Django (`url 'fazenda'`, sem `?aba=`): cai na aba Mapa.
@@ -129,7 +132,7 @@
 				{/if}
 			</div>
 		</section>
-		<div class="ag-painel-acoes ag-acoes-corpo">{#if dados.menu.cadastrarDentro}<a class="ag-botao" data-variante="primario" data-tamanho="md" href={urlNovaSubarea}>Cadastrar dentro desta</a> {/if}<a class="ag-botao" data-variante="primario" data-tamanho="md" href={urlRenomear}>Renomear</a> <a class="ag-botao" data-variante="secundario" data-tamanho="md" href={urlFazendaBase}>Voltar à fazenda</a></div>
+		<div class="ag-painel-acoes ag-acoes-corpo">{#if dados.menu.cadastrarDentro}<a class="ag-botao" data-variante="primario" data-tamanho="md" href={urlNovaSubarea}>Cadastrar dentro desta</a> {/if}{#if dados.menu.renomear}<a class="ag-botao" data-variante="primario" data-tamanho="md" href={urlRenomear}>Renomear</a> {/if}{#if dados.menu.arquivar}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href={urlArquivar}>Arquivar sub-área</a> {/if}{#if dados.menu.desarquivar}<a class="ag-botao" data-variante="primario" data-tamanho="md" href={urlDesarquivar}>Desarquivar</a> {/if}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href={urlFazendaBase}>Voltar à fazenda</a></div>
 	{/if}
 </main>
 

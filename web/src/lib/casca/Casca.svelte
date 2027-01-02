@@ -89,8 +89,9 @@
 			</div>
 
 			<nav class="ag-nav-principal" aria-label="Cadastro">
-				<!-- Sem data-sveltekit-reload: /lista-fazendas é página SPA servida pelo axum (GET, lib.rs) e a navegação do cliente chega a ela sem recarga. -->
+				<!-- Sem data-sveltekit-reload: /lista-fazendas e /arquivadas são páginas SPA servidas pelo axum (GET, lib.rs) e a navegação do cliente chega a elas sem recarga. -->
 				<a class="ag-nav-item" href="/lista-fazendas">Lista de fazendas</a>
+				<a class="ag-nav-item" href="/arquivadas">Arquivadas</a>
 			</nav>
 
 			{#if carregando}

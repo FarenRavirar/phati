@@ -3,7 +3,7 @@ import { sessaoVencida } from '../acesso/sessao';
 // Seletor de escopo (R11, P4): o servidor manda só empresas e fazendas que a pessoa enxerga (RLS em /escopo).
 // Aqui só se valida a forma, se filtra pela busca e se entrega a lista agrupada por empresa.
 // Menu da fazenda (`menu` do /escopo, `crates/web/src/catalogo.rs`): flags das ações de cadastro conferidas no alvo.
-export type MenuFazenda = { renomear_fazenda: boolean; nova_sub_area: boolean; lancar_matricula: boolean; tornar_revisao_vigente: boolean; camadas_pendentes: boolean };
+export type MenuFazenda = { renomear_fazenda: boolean; nova_sub_area: boolean; lancar_matricula: boolean; tornar_revisao_vigente: boolean; camadas_pendentes: boolean; arquivar: boolean };
 export type FazendaEscopo = { id: number; nome: string; municipio: string | null; menu: MenuFazenda };
 // Itens do menu da empresa, dados pelo servidor (`menu` do /escopo, `crates/web/src/catalogo.rs`): o front não tem papel fixo.
 export type MenuEmpresa = {
@@ -13,6 +13,7 @@ export type MenuEmpresa = {
 	nova_fazenda: boolean;
 	editar_empresa: boolean;
 	novo_cartorio: boolean;
+	arquivar: boolean;
 };
 export type EmpresaEscopo = { id: number; nome: string; menu: MenuEmpresa; fazendas: FazendaEscopo[] };
 
@@ -35,17 +36,18 @@ function ehIdValido(valor: unknown): valor is number {
 // Menu sem uma das flags vira null: sem o dado, a casca falha em vez de mostrar ou esconder item por palpite.
 function lerMenuFazenda(valor: unknown): MenuFazenda | null {
 	if (!ehObjeto(valor)) return null;
-	const { renomear_fazenda, nova_sub_area, lancar_matricula, tornar_revisao_vigente, camadas_pendentes } = valor;
+	const { renomear_fazenda, nova_sub_area, lancar_matricula, tornar_revisao_vigente, camadas_pendentes, arquivar } = valor;
 	if (
 		typeof renomear_fazenda !== 'boolean' ||
 		typeof nova_sub_area !== 'boolean' ||
 		typeof lancar_matricula !== 'boolean' ||
 		typeof tornar_revisao_vigente !== 'boolean' ||
-		typeof camadas_pendentes !== 'boolean'
+		typeof camadas_pendentes !== 'boolean' ||
+		typeof arquivar !== 'boolean'
 	) {
 		return null;
 	}
-	return { renomear_fazenda, nova_sub_area, lancar_matricula, tornar_revisao_vigente, camadas_pendentes };
+	return { renomear_fazenda, nova_sub_area, lancar_matricula, tornar_revisao_vigente, camadas_pendentes, arquivar };
 }
 
 // Permissão de aprovação cartográfica na fazenda, vinda do /escopo: ausente, falha ou flag falsa nega por padrão.
@@ -69,18 +71,19 @@ function lerFazenda(valor: unknown): FazendaEscopo | null {
 // Menu sem uma das flags vira null: sem o dado, a casca falha em vez de mostrar ou esconder item por palpite.
 function lerMenu(valor: unknown): MenuEmpresa | null {
 	if (!ehObjeto(valor)) return null;
-	const { pessoas, cargos, categorias, nova_fazenda, editar_empresa, novo_cartorio } = valor;
+	const { pessoas, cargos, categorias, nova_fazenda, editar_empresa, novo_cartorio, arquivar } = valor;
 	if (
 		typeof pessoas !== 'boolean' ||
 		typeof cargos !== 'boolean' ||
 		typeof categorias !== 'boolean' ||
 		typeof nova_fazenda !== 'boolean' ||
 		typeof editar_empresa !== 'boolean' ||
-		typeof novo_cartorio !== 'boolean'
+		typeof novo_cartorio !== 'boolean' ||
+		typeof arquivar !== 'boolean'
 	) {
 		return null;
 	}
-	return { pessoas, cargos, categorias, nova_fazenda, editar_empresa, novo_cartorio };
+	return { pessoas, cargos, categorias, nova_fazenda, editar_empresa, novo_cartorio, arquivar };
 }
 
 function lerEmpresa(valor: unknown): EmpresaEscopo | null {

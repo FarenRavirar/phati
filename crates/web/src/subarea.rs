@@ -38,6 +38,69 @@ pub(crate) async fn nome_do_nivel(
     Ok(nome.unwrap_or_else(|| format!("Nível {nivel}")))
 }
 
+/// Menu da sub-área (Django `permissoes_efetivas`): permissão efetiva nela, escopo arquivado nega escrita e
+/// `desarquivar` só aparece quando ela está arquivada e sem ancestral arquivado.
+async fn menu_da_subarea(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: (i64, i64, i64),
+    nivel: i32,
+    arquivada: bool,
+    ancestral_arquivado: bool,
+) -> Result<(bool, bool, bool, bool), sqlx::Error> {
+    let (empresa_id, fazenda_id, id) = ids;
+    sqlx::query_as(
+        "SELECT app.autorizado($1::bigint, $2::bigint, $3::bigint, 'criar_sub_area')
+                AND $4 < $5
+                AND NOT app.escopo_arquivado_de($1::bigint, $2::bigint, $3::bigint),
+                app.autorizado($1::bigint, $2::bigint, $3::bigint, 'renomear')
+                AND NOT app.escopo_arquivado_de($1::bigint, $2::bigint, $3::bigint),
+                app.autorizado($1::bigint, $2::bigint, $3::bigint, 'arquivar')
+                AND NOT app.escopo_arquivado_de($1::bigint, $2::bigint, $3::bigint),
+                app.autorizado($1::bigint, $2::bigint, $3::bigint, 'desarquivar')
+                AND $6 AND NOT $7",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .bind(id)
+    .bind(nivel)
+    .bind(i32::from(dominio::territorio::NIVEL_MAXIMO))
+    .bind(arquivada)
+    .bind(ancestral_arquivado)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// Linha da sub-área com a flag de arquivada e a de ancestral arquivado (empresa, fazenda ou ramo acima).
+async fn linha_da_subarea(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_id: i64,
+    sub_area_id: i64,
+) -> Result<Option<(i64, String, Option<i64>, i32, bool, bool)>, sqlx::Error> {
+    sqlx::query_as(
+        "WITH RECURSIVE acima AS (
+             SELECT s2.id, s2.pai_id, s2.arquivada_em
+               FROM app.sub_area s2
+              WHERE s2.id = $1 AND s2.empresa_id = $2 AND s2.fazenda_id = $3
+             UNION ALL
+             SELECT p.id, p.pai_id, p.arquivada_em
+               FROM app.sub_area p JOIN acima a ON p.id = a.pai_id
+              WHERE p.empresa_id = $2 AND p.fazenda_id = $3
+         )
+         SELECT s.id, s.nome, s.pai_id, s.nivel, s.arquivada_em IS NOT NULL,
+                EXISTS (SELECT 1 FROM app.empresa e WHERE e.id = $2 AND e.arquivada_em IS NOT NULL)
+                OR EXISTS (SELECT 1 FROM app.fazenda f WHERE f.id = $3 AND f.arquivada_em IS NOT NULL)
+                OR EXISTS (SELECT 1 FROM acima a WHERE a.id <> s.id AND a.arquivada_em IS NOT NULL)
+           FROM app.sub_area s
+          WHERE s.id = $1 AND s.empresa_id = $2 AND s.fazenda_id = $3",
+    )
+    .bind(sub_area_id)
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
 /// `Ok(None)` quando a fazenda, a sub-área ou o acesso não existem para a pessoa (a resposta é a mesma: 404).
 async fn carregar(
     estado: &EstadoWeb,
@@ -56,34 +119,20 @@ async fn carregar(
     if !fazenda_tem_acesso(&mut tx, pessoa, empresa_id, fazenda_id).await? {
         return Ok(None);
     }
-    let linha: Option<(i64, String, Option<i64>, i32, bool)> = sqlx::query_as(
-        "SELECT id, nome, pai_id, nivel, arquivada_em IS NOT NULL FROM app.sub_area
-         WHERE id = $1 AND empresa_id = $2 AND fazenda_id = $3",
-    )
-    .bind(sub_area_id)
-    .bind(empresa_id)
-    .bind(fazenda_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let linha = linha_da_subarea(&mut tx, empresa_id, fazenda_id, sub_area_id).await?;
     // Nível gravado (`sub_area.nivel`, como o Django): não depende do que a pessoa vê de ancestrais.
-    let Some((id, nome, pai_id, nivel, arquivada)) = linha else {
+    let Some((id, nome, pai_id, nivel, arquivada, ancestral_arquivado)) = linha else {
         return Ok(None);
     };
     // Nome configurado do nível (app.nivel_divisao); sem nome cadastrado sai "Nível N", como no Django (`nome_do_nivel`).
     let nome_nivel = nome_do_nivel(&mut tx, empresa_id, nivel).await?;
-    // Permissão efetiva na própria sub-área (cobre descendentes pela concessão) e nível abaixo do máximo; escopo
-    // arquivado (ela ou ancestral) não oferece escrita, como `permissoes_efetivas` do Django.
-    let pode_criar_dentro: bool = sqlx::query_scalar(
-        "SELECT app.autorizado($1::bigint, $2::bigint, $3::bigint, 'criar_sub_area')
-            AND $4 < $5
-            AND NOT app.escopo_arquivado_de($1::bigint, $2::bigint, $3::bigint)",
+    let (pode_criar_dentro, renomear, arquivar, desarquivar) = menu_da_subarea(
+        &mut tx,
+        (empresa_id, fazenda_id, id),
+        nivel,
+        arquivada,
+        ancestral_arquivado,
     )
-    .bind(empresa_id)
-    .bind(fazenda_id)
-    .bind(id)
-    .bind(nivel)
-    .bind(i32::from(dominio::territorio::NIVEL_MAXIMO))
-    .fetch_one(&mut *tx)
     .await?;
     let linhas = dentro_da_subarea(&mut tx, empresa_id, fazenda_id, id).await?;
     tx.commit().await?;
@@ -95,7 +144,12 @@ async fn carregar(
         "pai_id": pai_id,
         "arquivada": arquivada,
         "fazenda_id": fazenda_id,
-        "menu": { "cadastrar_dentro": pode_criar_dentro },
+        "menu": {
+            "cadastrar_dentro": pode_criar_dentro,
+            "renomear": renomear,
+            "arquivar": arquivar,
+            "desarquivar": desarquivar,
+        },
         "arvore": montar_arvore(&linhas),
     })))
 }

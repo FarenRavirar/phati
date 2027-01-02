@@ -15,6 +15,8 @@ describe('lista de fazendas: links para as telas de cadastro', () => {
 		expect(acoes).toContain('`/empresa/${empresaId}/fazenda/${fazendaId}/nova-sub-area`');
 		expect(acoes).toContain('`/empresa/${empresaId}/fazenda/${fazendaId}/lancar-matricula`');
 		expect(acoes).toContain('`/empresa/${empresaId}/fazenda/${fazendaId}/camadas-pendentes`');
+		expect(acoes).toContain('`/empresa/${empresa.id}/arquivar`');
+		expect(acoes).toContain('`/empresa/${empresaId}/fazenda/${fazendaId}/arquivar`');
 	});
 
 	it('infeliz: nenhum link de cadastro força recarga', () => {

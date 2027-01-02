@@ -696,6 +696,54 @@ pub fn roteador_com_envio(
             post(territorio_escrita::renomear_sub_area),
         )
         .route(
+            "/empresa/{empresa_id}/arquivar",
+            get(pagina_gestao).post(territorio_escrita::arquivar_empresa),
+        )
+        .route(
+            "/empresa/{empresa_id}/desarquivar",
+            get(pagina_gestao).post(territorio_escrita::desarquivar_empresa),
+        )
+        .route(
+            "/empresa/{empresa_id}/arquivar/dados",
+            get(territorio_escrita::confirmar_arquivar_empresa),
+        )
+        .route(
+            "/empresa/{empresa_id}/desarquivar/dados",
+            get(territorio_escrita::confirmar_desarquivar_empresa),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/arquivar",
+            post(territorio_escrita::arquivar_fazenda),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/desarquivar",
+            post(territorio_escrita::desarquivar_fazenda),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/arquivar/dados",
+            get(territorio_escrita::confirmar_arquivar_fazenda),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/desarquivar/dados",
+            get(territorio_escrita::confirmar_desarquivar_fazenda),
+        )
+        .route(
+            "/sub-area/{sub_area_id}/arquivar",
+            post(territorio_escrita::arquivar_sub_area),
+        )
+        .route(
+            "/sub-area/{sub_area_id}/desarquivar",
+            post(territorio_escrita::desarquivar_sub_area),
+        )
+        .route(
+            "/sub-area/{sub_area_id}/arquivar/dados",
+            get(territorio_escrita::confirmar_arquivar_sub_area),
+        )
+        .route(
+            "/sub-area/{sub_area_id}/desarquivar/dados",
+            get(territorio_escrita::confirmar_desarquivar_sub_area),
+        )
+        .route(
             "/empresa/{empresa_id}/cartorios",
             get(territorio_escrita::listar_cartorios).post(territorio_escrita::cadastrar_cartorio),
         )
@@ -786,9 +834,27 @@ pub fn roteador_com_envio(
         )
         // Páginas SPA de território (spec 022, Fase 7) e camadas pendentes (spec 023): mesma casca e barreira de sessão.
         .route("/lista-fazendas", get(pagina_gestao))
+        .route("/arquivadas", get(pagina_gestao))
+        .route("/arquivadas/dados", get(catalogo::arquivadas_dados))
         .route("/empresa/{empresa_id}/editar", get(pagina_gestao))
         .route("/empresa/{empresa_id}/nova-fazenda", get(pagina_gestao))
         .route("/empresa/{empresa_id}/novo-cartorio", get(pagina_gestao))
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/arquivar",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/desarquivar",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/sub-area/{sub_area_id}/arquivar",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/sub-area/{sub_area_id}/desarquivar",
+            get(pagina_gestao),
+        )
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/renomear",
             get(pagina_gestao),

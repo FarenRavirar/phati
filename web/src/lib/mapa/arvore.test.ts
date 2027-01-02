@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alternarAberto, contarSubareas, lerArvore, lerNivelUm, textoDoSubtituloDivisao } from './arvore';
+import { alternarAberto, contarSubareas, lerArquivadas, lerArvore, lerNivelUm, textoDoSubtituloDivisao } from './arvore';
 
 const no = (id: number, nivel: number, filhos: unknown[] = [], nome = `Área ${id}`) => ({ id, nome, nivel, filhos });
 
@@ -69,5 +69,27 @@ describe('lerNivelUm (nome e quantidade do nível 1 vindos de /arvore)', () => {
 		expect(() => lerNivelUm({ quantidade_nivel_um: 1 })).toThrow('nivel um fora da forma');
 		expect(() => lerNivelUm({ nome_nivel_um: 'Talhão', quantidade_nivel_um: 1.5 })).toThrow('nivel um fora da forma');
 		expect(() => lerNivelUm({ nome_nivel_um: 'Talhão', quantidade_nivel_um: '2' })).toThrow('nivel um fora da forma');
+	});
+});
+
+describe('lerArquivadas (painel Arquivadas da Divisão)', () => {
+	it('lê a lista com a flag do servidor e texto hostil fica puro', () => {
+		const lista = lerArquivadas({
+			arquivadas: [
+				{ id: 7, nome: '<script>x</script>', pode_desarquivar: true },
+				{ id: 8, nome: 'Filha', pode_desarquivar: false }
+			]
+		});
+		expect(lista).toEqual([
+			{ id: 7, nome: '<script>x</script>', podeDesarquivar: true },
+			{ id: 8, nome: 'Filha', podeDesarquivar: false }
+		]);
+	});
+
+	it('forma errada lança erro (sem botão por palpite)', () => {
+		expect(() => lerArquivadas(null)).toThrow('arquivadas fora da forma');
+		expect(() => lerArquivadas({})).toThrow('arquivadas fora da forma');
+		expect(() => lerArquivadas({ arquivadas: [{ id: 0, nome: 'A', pode_desarquivar: true }] })).toThrow('arquivadas fora da forma');
+		expect(() => lerArquivadas({ arquivadas: [{ id: 1, nome: 'A', pode_desarquivar: 'sim' }] })).toThrow('arquivadas fora da forma');
 	});
 });

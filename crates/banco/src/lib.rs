@@ -678,6 +678,8 @@ pub async fn pode_na_transacao_com_regra(
         Acao::Renomear => "renomear",
         Acao::LancarMatricula => "lancar_matricula",
         Acao::TornarRevisaoVigente => "tornar_revisao_vigente",
+        Acao::Arquivar => "arquivar",
+        Acao::Desarquivar => "desarquivar",
     };
     let (permitido,): (bool,) = sqlx::query_as(
         "SELECT app.autorizado($1, $2, $3, $4, NULL, $5) AND COALESCE((SELECT c.pessoa_id = $6 FROM app.contexto() c), false)",

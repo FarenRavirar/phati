@@ -13,6 +13,9 @@ export function acoesDaEmpresa(empresa: EmpresaEscopo): LinkDoMenu[] {
 	if (empresa.menu.novo_cartorio) {
 		acoes.push({ rotulo: 'Novo cartório', href: `/empresa/${empresa.id}/novo-cartorio` });
 	}
+	if (empresa.menu.arquivar) {
+		acoes.push({ rotulo: 'Arquivar empresa', href: `/empresa/${empresa.id}/arquivar` });
+	}
 	return acoes;
 }
 
@@ -47,6 +50,12 @@ export function acoesDaFazenda(
 		acoes.push({
 			rotulo: 'Camadas pendentes',
 			href: `/empresa/${empresaId}/fazenda/${fazendaId}/camadas-pendentes`
+		});
+	}
+	if (fazenda.menu.arquivar) {
+		acoes.push({
+			rotulo: 'Arquivar fazenda',
+			href: `/empresa/${empresaId}/fazenda/${fazendaId}/arquivar`
 		});
 	}
 	return acoes;

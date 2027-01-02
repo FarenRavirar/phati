@@ -8,7 +8,8 @@ const MENU_EMPRESA_VAZIO = {
 	categorias: false,
 	nova_fazenda: false,
 	editar_empresa: false,
-	novo_cartorio: false
+	novo_cartorio: false,
+	arquivar: false
 };
 
 const MENU_FAZENDA_VAZIO = {
@@ -16,7 +17,8 @@ const MENU_FAZENDA_VAZIO = {
 	nova_sub_area: false,
 	lancar_matricula: false,
 	tornar_revisao_vigente: false,
-	camadas_pendentes: false
+	camadas_pendentes: false,
+	arquivar: false
 };
 
 function empresa(menu: Partial<EmpresaEscopo['menu']> = {}, fazendas: FazendaEscopo[] = []): EmpresaEscopo {
@@ -87,5 +89,15 @@ describe('ações da fazenda na lista de fazendas', () => {
 		const empresas = [empresa({}, [fazenda(20, { renomear_fazenda: true })])];
 		expect(acoesDaFazenda(empresas, 10, 21)).toEqual([]);
 		expect(acoesDaFazenda(empresas, 11, 20)).toEqual([]);
+	});
+
+	it('Arquivar empresa e Arquivar fazenda só aparecem quando o servidor manda arquivar', () => {
+		expect(acoesDaEmpresa(empresa({ arquivar: true }))).toEqual([
+			{ rotulo: 'Arquivar empresa', href: '/empresa/10/arquivar' }
+		]);
+		const empresas = [empresa({}, [fazenda(20, { arquivar: true })])];
+		expect(acoesDaFazenda(empresas, 10, 20)).toEqual([
+			{ rotulo: 'Arquivar fazenda', href: '/empresa/10/fazenda/20/arquivar' }
+		]);
 	});
 });
