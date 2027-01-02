@@ -142,19 +142,22 @@ test('payload sintético de agente principal e subagente nega commit proibido', 
   }
 });
 
-test('Bash push de branch de trabalho pede aprovação exata no executor (2027-01-01); o comando em PHATI_APROVADOS passa', () => {
+test('Bash push de branch de trabalho passa no executor sem aprovação (cartão, 2027-01-01); commit segue pedindo a aprovação exata', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-push-'));
   try {
     const settingsPath = path.join(dir, 'settings.json');
     const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
     const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` }] }] } };
     fs.writeFileSync(settingsPath, JSON.stringify(settings));
-    const comando = 'git push -u origin feat/x';
-    // Infeliz: sem aprovação, o ask do push vira APROVACAO_PENDENTE (negado no executor).
+    // Feliz: push de trabalho não tem ask; o commit autorizado cobre o push.
+    const push = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: 'git push -u origin feat/x' }), { settingsPath }));
+    assert.equal(push.decisao, 'allow');
+    assert.doesNotMatch(String(push.motivo || ''), /APROVACAO_PENDENTE/);
+    // Infeliz: o commit sem aprovação vira APROVACAO_PENDENTE (negado no executor); com o comando exato em PHATI_APROVADOS passa.
+    const comando = 'git commit -m x';
     const semAprovacao = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
     assert.equal(semAprovacao.decisao, 'deny');
-    assert.match(semAprovacao.motivo, /^APROVACAO_PENDENTE: git push -u origin feat\/x/);
-    // Feliz: o comando listado em PHATI_APROVADOS (exato) passa.
+    assert.match(semAprovacao.motivo, /^APROVACAO_PENDENTE: git commit -m x/);
     const aprovado = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
     assert.equal(aprovado.decisao, 'allow');
     assert.doesNotMatch(String(aprovado.motivo || ''), /APROVACAO_PENDENTE/);
@@ -171,9 +174,9 @@ test('hook via adaptador sem PHATI_EXECUTOR_ATIVO não pede cartão: o ask vira 
     const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` }] }] } };
     fs.writeFileSync(settingsPath, JSON.stringify(settings));
     // Feliz: o hook roda pelo adaptador (orquestrador sem PHATI_EXECUTOR_ATIVO); o adaptador põe PHATI_SEM_CARTAO=1 no hook.
-    const r = comEnv({ PHATI_EXECUTOR_ATIVO: undefined, PHATI_SEM_CARTAO: undefined }, () => adaptar(entrada('Bash', { command: 'git push -u origin feat/x' }), { settingsPath, aprovados: new Set() }));
+    const r = comEnv({ PHATI_EXECUTOR_ATIVO: undefined, PHATI_SEM_CARTAO: undefined }, () => adaptar(entrada('Bash', { command: 'git commit -m x' }), { settingsPath, aprovados: new Set() }));
     assert.equal(r.decisao, 'deny');
-    assert.match(r.motivo, /^APROVACAO_PENDENTE: git push -u origin feat\/x/);
+    assert.match(r.motivo, /^APROVACAO_PENDENTE: git commit -m x/);
     assert.doesNotMatch(r.motivo, /\[aprovacao-clique\]/);
     assert.doesNotMatch(r.motivo, /AskUserQuestion/);
   } finally {
