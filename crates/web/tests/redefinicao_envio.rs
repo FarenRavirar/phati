@@ -205,6 +205,31 @@ async fn pedido_envia_link_com_segredo_e_grava_so_o_hash() {
 }
 
 #[tokio::test]
+async fn confirmacao_grava_redefinicao_confirmada_com_a_empresa_de_origem() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (10, 'Empresa Sintetica') ON CONFLICT DO NOTHING")
+        .execute(&superusuario)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app.pessoa SET empresa_origem_id = 10 WHERE id = 7")
+        .execute(&superusuario)
+        .await
+        .unwrap();
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    let _ = confirmar(&app, &segredo, SENHA_FORTE).await;
+    // Django `redefinicao_confirmada` (redefinicao.py:157) grava a empresa de origem da pessoa, não None.
+    let empresa: Option<i64> = sqlx::query_scalar(
+        "SELECT empresa_id FROM app.evento_auditoria WHERE acao = 'redefinicao_confirmada' AND alvo_id = 7",
+    )
+    .fetch_one(&superusuario)
+    .await
+    .unwrap();
+    assert_eq!(empresa, Some(10));
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
 async fn validade_do_link_e_de_dez_minutos() {
     let (porta, recebidas) = servidor_smtp(Duration::ZERO);
     let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
@@ -288,6 +313,112 @@ async fn segundo_pedido_dentro_do_minuto_nao_envia_nem_grava() {
         contar_pedidos(&superusuario).await,
         1,
         "intervalo: sem segundo pedido"
+    );
+    common::limpar(&base, &nome).await;
+}
+
+// Convite pendente (finalidade 'criacao', 24 h) não pode bloquear o esqueci: o pedido de redefinição sai com e-mail.
+#[tokio::test]
+async fn convite_pendente_nao_bloqueia_o_esqueci_senha() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    sqlx::query(
+        "INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em, finalidade)
+         VALUES (7, $1, NULL, now() + interval '24 hours', 'criacao')",
+    )
+    .bind(banco::sha256_hex(b"convite-pendente-sintetico"))
+    .execute(&superusuario)
+    .await
+    .unwrap();
+    let (status, _) = pedir(&app, common::CPF_SINTETICO, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let mensagens = esperar_mensagens(&recebidas, 1).await;
+    assert_eq!(
+        mensagens.len(),
+        1,
+        "convite pendente não bloqueia o esqueci-senha"
+    );
+    common::limpar(&base, &nome).await;
+}
+
+/// Pedido de criação pendente (convite ou titular novo, 24 h) com segredo que o teste conhece.
+async fn inserir_criacao_pendente(superusuario: &PgPool, segredo: &str) {
+    sqlx::query(
+        "INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em, finalidade)
+         VALUES (7, $1, NULL, now() + interval '24 hours', 'criacao')",
+    )
+    .bind(banco::sha256_hex(segredo.as_bytes()))
+    .execute(superusuario)
+    .await
+    .unwrap();
+}
+
+async fn criacao_foi_gasta(superusuario: &PgPool, segredo: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT usado_em IS NOT NULL FROM app.pedido_redefinicao WHERE hash_segredo = $1",
+    )
+    .bind(banco::sha256_hex(segredo.as_bytes()))
+    .fetch_one(superusuario)
+    .await
+    .unwrap()
+}
+
+// Esqueci com link de criação pendente: o pedido de redefinição não pode gastar o link de 24 h.
+#[tokio::test]
+async fn esqueci_nao_gasta_link_de_criacao_pendente() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    inserir_criacao_pendente(&superusuario, "criacao-pendente-sintetico-a").await;
+    let (status, _) = pedir(&app, common::CPF_SINTETICO, None).await;
+    assert_eq!(status, StatusCode::OK);
+    esperar_mensagens(&recebidas, 1).await;
+    assert!(
+        !criacao_foi_gasta(&superusuario, "criacao-pendente-sintetico-a").await,
+        "o esqueci não marca o link de criação como usado"
+    );
+    let (status, corpo) = confirmar(&app, "criacao-pendente-sintetico-a", SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::NO_CONTENT, ""),
+        "o link de criação segue válido"
+    );
+    common::limpar(&base, &nome).await;
+}
+
+// Senha gravada pelo link de criação gasta o pedido de redefinição pendente.
+#[tokio::test]
+async fn criacao_gravada_recusa_o_esqueci_pendente() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    inserir_criacao_pendente(&superusuario, "criacao-pendente-sintetico-b").await;
+    let (status, _) = pedir(&app, common::CPF_SINTETICO, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let segredo_esqueci = segredo_do_link(&esperar_mensagens(&recebidas, 1).await[0]);
+    let (status, _) = confirmar(&app, "criacao-pendente-sintetico-b", SENHA_FORTE).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, corpo) = confirmar(&app, &segredo_esqueci, SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#)
+    );
+    common::limpar(&base, &nome).await;
+}
+
+// Senha gravada pelo esqueci gasta o link de criação pendente.
+#[tokio::test]
+async fn esqueci_gravado_recusa_o_link_de_criacao_pendente() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    inserir_criacao_pendente(&superusuario, "criacao-pendente-sintetico-c").await;
+    let (status, _) = pedir(&app, common::CPF_SINTETICO, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let segredo_esqueci = segredo_do_link(&esperar_mensagens(&recebidas, 1).await[0]);
+    let (status, _) = confirmar(&app, &segredo_esqueci, SENHA_FORTE).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, corpo) = confirmar(&app, "criacao-pendente-sintetico-c", SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#)
     );
     common::limpar(&base, &nome).await;
 }
@@ -439,6 +570,29 @@ async fn senha_curta_gasta_tentativa_e_responde_o_codigo_do_django() {
             .await
             .unwrap();
     assert_eq!(tentativas, 1, "a recusa gasta uma tentativa");
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
+async fn senha_comum_com_espacos_nas_pontas_recusa_com_codigo_do_django() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    // 16 caracteres; o strip do Django deixa "123456", que está na lista.
+    let (status, corpo) = confirmar(&app, &segredo, "          123456").await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"senha_comum"}"#)
+    );
+    let tentativas: i16 =
+        sqlx::query_scalar("SELECT tentativas FROM app.pedido_redefinicao WHERE pessoa_id = 7")
+            .fetch_one(&superusuario)
+            .await
+            .unwrap();
+    assert_eq!(
+        tentativas, 1,
+        "a recusa por senha comum gasta uma tentativa"
+    );
     common::limpar(&base, &nome).await;
 }
 
@@ -710,5 +864,172 @@ async fn papel_app_nao_le_cpf_cifrado_nem_pedido_sem_contexto() {
         .unwrap();
     assert_eq!(email, EMAIL_PESSOA, "app lê e-mail para o envio");
     let _ = recebidas;
+    common::limpar(&base, &nome).await;
+}
+
+// CPF da pessoa no contexto da senha (spec 021 F3): puro e formatado recusam como `senha_contexto`, pela função
+// `app.cpf_cifrado_proprio()` (0018). O papel app segue sem SELECT em `cpf_cifrado`.
+#[tokio::test]
+async fn confirmar_recusa_cpf_puro_e_formatado_no_contexto_da_senha() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    let hash_antes: String = sqlx::query_scalar("SELECT senha_hash FROM app.pessoa WHERE id = 7")
+        .fetch_one(&superusuario)
+        .await
+        .unwrap();
+    let (status, corpo) = confirmar(&app, &segredo, "minha-52998224725-senha-forte-2026").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "CPF puro: {corpo}");
+    assert_eq!(corpo, r#"{"erro":"senha_contexto"}"#);
+    let (status, corpo) = confirmar(&app, &segredo, "minha-529.982.247-25-senha-forte-2026").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "CPF formatado: {corpo}");
+    assert_eq!(corpo, r#"{"erro":"senha_contexto"}"#);
+    let hash_depois: String = sqlx::query_scalar("SELECT senha_hash FROM app.pessoa WHERE id = 7")
+        .fetch_one(&superusuario)
+        .await
+        .unwrap();
+    assert_eq!(hash_antes, hash_depois, "nenhuma senha gravada");
+    common::limpar(&base, &nome).await;
+}
+
+// Link de criar senha (convite por CPF novo ou titular, finalidade 'criacao'): a pessoa 7 nasce sem senha, como o banco
+// deixa, e o segredo é conhecido aqui. `segundos` é o quanto falta para o link vencer (negativo: já venceu).
+const SEGREDO_DE_CRIACAO: &str = "segredo-de-criacao-sintetico";
+
+async fn pessoa_sem_senha_com_link(superusuario: &PgPool, finalidade: &str, segundos: f64) {
+    sqlx::query("UPDATE app.pessoa SET senha_hash = '', deve_trocar_senha = true WHERE id = 7")
+        .execute(superusuario)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em, finalidade)
+         VALUES (7, $1, NULL, now() + make_interval(secs => $2), $3)",
+    )
+    .bind(banco::sha256_hex(SEGREDO_DE_CRIACAO.as_bytes()))
+    .bind(segundos)
+    .bind(finalidade)
+    .execute(superusuario)
+    .await
+    .unwrap();
+}
+
+async fn senha_gravada(superusuario: &PgPool) -> String {
+    sqlx::query_scalar("SELECT senha_hash FROM app.pessoa WHERE id = 7")
+        .fetch_one(superusuario)
+        .await
+        .unwrap()
+}
+
+// Dentro de 24 h (aqui, 23 h 59 min): a senha é gravada, a troca obrigatória sai e o link é gasto.
+#[tokio::test]
+async fn link_de_criar_senha_dentro_de_24_horas_grava_a_senha() {
+    let (porta, _recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    pessoa_sem_senha_com_link(&superusuario, "criacao", 86340.0).await;
+    let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!((status, corpo.as_str()), (StatusCode::NO_CONTENT, ""));
+    assert_ne!(senha_gravada(&superusuario).await, "", "a senha foi criada");
+    let deve_trocar: bool =
+        sqlx::query_scalar("SELECT deve_trocar_senha FROM app.pessoa WHERE id = 7")
+            .fetch_one(&superusuario)
+            .await
+            .unwrap();
+    assert!(!deve_trocar, "criar a senha tira a troca obrigatória");
+    let (status_de_novo, _) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!(status_de_novo, StatusCode::BAD_REQUEST, "uso único");
+    common::limpar(&base, &nome).await;
+}
+
+// Vencido (24 h mais 1 s, aqui: já venceu): recusa e não grava senha.
+#[tokio::test]
+async fn link_de_criar_senha_vencido_recusa_e_nao_grava() {
+    let (porta, _recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    pessoa_sem_senha_com_link(&superusuario, "criacao", -1.0).await;
+    let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#)
+    );
+    assert_eq!(senha_gravada(&superusuario).await, "", "nada gravado");
+    common::limpar(&base, &nome).await;
+}
+
+// Cinco senhas recusadas gastam as tentativas do link: a sexta, mesmo certa, responde link inválido.
+#[tokio::test]
+async fn link_de_criar_senha_recusa_a_sexta_tentativa() {
+    let (porta, _recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    pessoa_sem_senha_com_link(&superusuario, "criacao", 86340.0).await;
+    for _ in 0..5 {
+        let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, "curta-demais").await;
+        assert_eq!(
+            (status, corpo.as_str()),
+            (StatusCode::BAD_REQUEST, r#"{"erro":"senha_curta"}"#)
+        );
+    }
+    let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#),
+        "a sexta tentativa não vale"
+    );
+    assert_eq!(senha_gravada(&superusuario).await, "", "nada gravado");
+    common::limpar(&base, &nome).await;
+}
+
+// Esqueci-senha continua com 10 min: um link de redefinição vencido não grava senha.
+#[tokio::test]
+async fn link_de_redefinicao_vencido_recusa() {
+    let (porta, _recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    pessoa_sem_senha_com_link(&superusuario, "redefinicao", -1.0).await;
+    let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#)
+    );
+    assert_eq!(senha_gravada(&superusuario).await, "", "nada gravado");
+    common::limpar(&base, &nome).await;
+}
+
+// O link confirmado troca a senha e não abre sessão: nem o cookie da visita nem o que a resposta devolve acessam /painel.
+#[tokio::test]
+async fn link_confirmado_nao_abre_sessao_nem_a_resposta_devolve_cookie_de_acesso() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    let (cookie, token) = sessao_e_token(&app, "/redefinir-senha").await;
+    let corpo = format!("segredo={segredo}&senha_nova={SENHA_FORTE}");
+    let resposta = app
+        .clone()
+        .oneshot(formulario(
+            "/redefinir-senha/confirmar",
+            Some(&cookie),
+            Some(&token),
+            &corpo,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resposta.status(), StatusCode::NO_CONTENT);
+    let mut cookies = vec![cookie.clone()];
+    if let Some(valor) = resposta.headers().get(header::SET_COOKIE) {
+        cookies.push(
+            valor
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    for c in &cookies {
+        assert_ne!(
+            common::status_painel(&app, c).await,
+            StatusCode::OK,
+            "cookie {c} não pode abrir o painel depois do link"
+        );
+    }
     common::limpar(&base, &nome).await;
 }

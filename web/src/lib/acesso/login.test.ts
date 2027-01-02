@@ -166,6 +166,11 @@ describe('lerConsulta (aviso e destino da URL)', () => {
 		expect(lerConsulta('?aviso=sessao_expirada').aviso).toBe('Sua sessão expirou.');
 	});
 
+	it('troca de senha mostra o aviso de senha alterada (trocada=1)', () => {
+		expect(lerConsulta('?trocada=1').aviso).toBe('Senha alterada. Entre de novo com a senha nova.');
+		expect(lerConsulta('?trocada=2').aviso).toBe('');
+	});
+
 	it('aviso desconhecido não mostra nada (caso infeliz)', () => {
 		expect(lerConsulta('?aviso=outra_coisa').aviso).toBe('');
 		expect(lerConsulta('').aviso).toBe('');

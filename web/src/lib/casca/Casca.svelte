@@ -1,12 +1,14 @@
 <script lang="ts">
-	import { onMount, type Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { buscarTokenCsrf, obterToken } from '../acesso/login';
 	import { sair, TEXTOS_SAIR } from '../acesso/sair';
-	import { buscarEscopo, filtrarEscopo, type EmpresaEscopo } from '../escopo/escopo';
+	import { buscarEscopo, filtrarEscopo, linksDoMenu, type EmpresaEscopo } from '../escopo/escopo';
+	import { podeCriarEmpresa } from '../empresas/empresa-nova';
 	import { urlDeLoginPorSessao } from '../acesso/sessao';
 	import { page } from '$app/state';
 	import Icone from '../icones/Icone.svelte';
 	import { trilhaDoTopo } from './trilha.svelte';
+	import { versaoDoEscopo } from '../escopo/versao.svelte';
 	// Logo do próprio build do Django (sem cópia), como na casca do Django (`servidor/projeto/templates/casca.html`).
 	import logoHorizontal from '../../../../servidor/projeto/static/projeto/agrion/logo/agrion-horizontal.svg?url';
 
@@ -22,17 +24,22 @@
 	let busca = $state('');
 	let gavetaAberta = $state(false);
 	let botaoMenu: HTMLButtonElement | undefined = $state();
+	let podeCriar = $state(false);
 	let saindo = $state(false);
 	let erroSair = $state('');
 
 	const visiveis = $derived(filtrarEscopo(empresas, busca));
 
-	onMount(() => {
-		void carregar();
+	// Lê o /escopo na montagem e de novo quando a versão muda (convite aceito no Início); untrack: carregar não vira dependência.
+	$effect(() => {
+		void versaoDoEscopo.valor;
+		untrack(() => void carregar());
 	});
 
 	async function carregar() {
 		carregando = true;
+		// Link "Cadastrar empresa" do seletor (atalhos_seletor.html): a permissão vem do servidor, nunca de papel fixo.
+		void podeCriarEmpresa().then((pode) => (podeCriar = pode));
 		const resultado = await buscarEscopo();
 		carregando = false;
 		if (resultado.ok) {
@@ -81,6 +88,11 @@
 				<input class="ag-controle" id="busca-escopo" type="search" maxlength="100" autocomplete="off" bind:value={busca} />
 			</div>
 
+			<nav class="ag-nav-principal" aria-label="Cadastro">
+				<!-- Sem data-sveltekit-reload: /lista-fazendas é página SPA servida pelo axum (GET, lib.rs) e a navegação do cliente chega a ela sem recarga. -->
+				<a class="ag-nav-item" href="/lista-fazendas">Lista de fazendas</a>
+			</nav>
+
 			{#if carregando}
 				<p role="status">Carregando fazendas.</p>
 			{:else if falha}
@@ -96,9 +108,16 @@
 								<!-- data-sveltekit-reload: a CSP vem do documento (fazenda.rs, connect-src do satélite); sem recarga o documento de /inicio segue sem o satélite. -->
 								<a class="ag-nav-item" href="/empresa/{empresa.id}/fazenda/{fazenda.id}" data-sveltekit-reload>{fazenda.nome}</a>
 							{/each}
+							<!-- Gestão da empresa: os links vêm do menu do servidor (linksDoMenu), nunca de papel fixo. -->
+							{#each linksDoMenu(empresa) as link (link.href)}
+								<a class="ag-nav-item" href={link.href} data-sveltekit-reload>{link.rotulo}</a>
+							{/each}
 						</div>
 					{/each}
 				</nav>
+			{/if}
+			{#if podeCriar}
+				<a class="ag-botao" data-variante="fantasma" data-tamanho="sm" href="/empresas/nova" data-sveltekit-reload>Cadastrar empresa</a>
 			{/if}
 		</div>
 

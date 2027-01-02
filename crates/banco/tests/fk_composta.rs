@@ -134,7 +134,8 @@ async fn concessao_so_aceita_cargo_da_mesma_empresa() {
     let pool = common::banco().await;
     common::inserir_catalogo(&pool).await;
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO app.empresa (id,nome) VALUES (11,'Empresa Sintetica Dois')")
+    // Nome próprio: 'Empresa Sintetica Dois' já é do seed (id 2) e de outros testes; o nome ativo é único sem caixa.
+    sqlx::query("INSERT INTO app.empresa (id,nome) VALUES (11,'Empresa Sintetica Fk Composta')")
         .execute(&mut *tx)
         .await
         .unwrap();

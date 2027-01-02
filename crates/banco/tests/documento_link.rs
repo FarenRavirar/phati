@@ -4,7 +4,10 @@ mod common;
 
 async fn categorias(pool: &sqlx::PgPool) -> (i64, i64) {
     let cd: i64 = sqlx::query_scalar(
-        "INSERT INTO app.categoria_dado (empresa_id, nome) VALUES (10, 'Dado documento teste') RETURNING id",
+        "INSERT INTO app.categoria_dado (empresa_id, nome)
+         VALUES (10, 'Dado documento teste')
+         ON CONFLICT (empresa_id, nome) DO UPDATE SET nome = EXCLUDED.nome
+         RETURNING id",
     )
     .fetch_one(pool)
     .await

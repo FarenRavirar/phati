@@ -1,8 +1,17 @@
 pub mod busca;
+pub mod cargos;
+pub mod concessoes;
+pub mod convite;
+pub mod convite_opcoes;
 pub mod coordenada;
 mod cpf;
+pub mod empresa;
 pub mod importar;
+pub mod matricula;
+pub mod pessoas;
 pub mod raster;
+pub mod redefinicao;
+pub mod territorio;
 
 pub use importar::{
     Relatorio, hash_django_para_rust, importar, importar_com_plataforma, importar_do_ambiente,
@@ -40,6 +49,7 @@ pub const CONNECT_TIMEOUT_SECS: u64 = 5;
 pub const ACQUIRE_TIMEOUT_SECS: u64 = 5;
 pub const REQUEST_TIMEOUT_SECS: u64 = 30;
 pub const LOCK_TIMEOUT_MS: u64 = 5_000;
+const STATEMENT_TIMEOUT_MS: u64 = REQUEST_TIMEOUT_SECS * 1_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ErroBanco {
@@ -79,6 +89,10 @@ pub enum ErroBanco {
     ColunaSemDestino { tabela: String, coluna: String },
     #[error("tabela {tabela}, campo {campo} ausente ou fora do tipo esperado")]
     CampoOrigemInvalido { tabela: String, campo: String },
+    #[error(
+        "tabela {tabela}, campo {campo}: valor fora da regra do domínio; importação recusada sem gravar"
+    )]
+    ValorOrigemInvalido { tabela: String, campo: String },
     #[error("senha da origem sem o prefixo argon2id do Django; importação recusada sem gravar")]
     HashSemPrefixoArgon2,
     #[error("CPF da origem inválido; importação recusada sem gravar")]
@@ -143,6 +157,18 @@ fn resumo_sqlx(erro: &sqlx::Error) -> String {
     }
 }
 
+/// Alvo de um evento de auditoria: tipo (nome da entidade, como o Django grava `alvo_tipo`), id e empresa do evento.
+pub struct AlvoAuditoria<'a> {
+    pub tipo: &'a str,
+    pub id: i64,
+    /// Empresa do evento; `None` quando o alvo não tem empresa. Alvo pessoa leva a `empresa_origem_id` dela (Django `auditar(..., pessoa.empresa_origem_id)`, `login.py:38`).
+    pub empresa_id: Option<i64>,
+    /// Lugar do alvo (Django `comum.auditoria._lugar_do_alvo`): fazenda do evento, quando o alvo é de fazenda/sub-área.
+    pub fazenda_id: Option<i64>,
+    /// Sub-área do alvo; `Some` só quando o alvo é sub-área.
+    pub sub_area_id: Option<i64>,
+}
+
 /// Grava o evento na transação da ação, aplicando o contrato único de ações/allowlist.
 pub async fn registrar_auditoria(
     tx: &mut Transaction<'_, Postgres>,
@@ -150,13 +176,55 @@ pub async fn registrar_auditoria(
     acao: &str,
     detalhes: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), ErroBanco> {
+    inserir_evento(tx, pessoa_id, acao, detalhes, None).await
+}
+
+/// Como `registrar_auditoria`, com alvo: `alvo_tipo`, `alvo_id` e `empresa_id` (Django
+/// `comum.auditoria.auditar`, `servidor/comum/auditoria.py:142-159`).
+pub async fn registrar_auditoria_com_alvo(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa_id: Option<i64>,
+    acao: &str,
+    detalhes: serde_json::Map<String, serde_json::Value>,
+    alvo: AlvoAuditoria<'_>,
+) -> Result<(), ErroBanco> {
+    inserir_evento(tx, pessoa_id, acao, detalhes, Some(alvo)).await
+}
+
+// Único INSERT de auditoria: alvo opcional, para os dois caminhos públicos acima.
+async fn inserir_evento(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa_id: Option<i64>,
+    acao: &str,
+    detalhes: serde_json::Map<String, serde_json::Value>,
+    alvo: Option<AlvoAuditoria<'_>>,
+) -> Result<(), ErroBanco> {
     let detalhe = dominio::auditoria::detalhe_filtrado(acao, detalhes)?;
-    sqlx::query("INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe) VALUES ($1, $2, $3)")
-        .bind(pessoa_id)
-        .bind(acao)
-        .bind(serde_json::Value::Object(detalhe))
-        .execute(&mut **tx)
-        .await?;
+    let (tipo, id, empresa_id, fazenda_id, sub_area_id) = match alvo {
+        Some(alvo) => (
+            alvo.tipo.to_owned(),
+            Some(alvo.id),
+            alvo.empresa_id,
+            alvo.fazenda_id,
+            alvo.sub_area_id,
+        ),
+        None => (String::new(), None, None, None, None),
+    };
+    sqlx::query(
+        "INSERT INTO app.evento_auditoria
+             (pessoa_id, acao, detalhe, alvo_tipo, alvo_id, empresa_id, fazenda_id, sub_area_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(pessoa_id)
+    .bind(acao)
+    .bind(serde_json::Value::Object(detalhe))
+    .bind(tipo)
+    .bind(id)
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .bind(sub_area_id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -316,13 +384,17 @@ pub fn validar_contexto(
     }
 }
 
-// Um único caminho para o `lock_timeout` local (set_config(..., true)) onde há trava; sem
-// `statement_timeout` global para não cortar migração ou consulta longa legítima.
+// Um único caminho para o `lock_timeout` e o `statement_timeout` locais (set_config(..., true)) da transação com
+// contexto (spec 022, Fases 1 e 2). Sem timeout global: migração e consulta longa fora da transação seguem sem corte.
 pub async fn aplicar_lock_timeout_local(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT set_config('lock_timeout', $1, true)")
         .bind(format!("{LOCK_TIMEOUT_MS}ms"))
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(format!("{STATEMENT_TIMEOUT_MS}ms"))
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -532,20 +604,52 @@ pub async fn pode_na_transacao(
     .await
 }
 
-// Fazenda visível para a leitura: a fazenda inteira ou alguma sub-área dela concedida (Django `fazendas_das_sub_areas`,
-// `servidor/territorio/listagem.py`). Usa só `app.autorizado` (a regra única), sem predicado paralelo. Não serve para
-// dado da fazenda inteira (raster, camada sem feição no alcance): quem precisa da fazenda inteira usa `pode_na_transacao`.
-pub async fn pode_ver_fazenda_na_transacao(
+/// Alcance de leitura de uma fazenda: `visivel` (a fazenda inteira ou alguma sub-área concedida, Django
+/// `fazendas_das_sub_areas`, `servidor/territorio/listagem.py`) e `inteira` (a fazenda toda, dado que é só dela).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlcanceFazenda {
+    pub visivel: bool,
+    pub inteira: bool,
+}
+
+// Usa só `app.autorizado`, sem predicado paralelo. A CTE é MATERIALIZED: a fazenda inteira é decidida uma vez, e a
+// sub-área só é consultada quando ela não basta.
+pub async fn alcance_da_fazenda_na_transacao(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa: i64,
+    empresa: i64,
+    fazenda: i64,
+) -> Result<AlcanceFazenda, ErroBanco> {
+    let (visivel, inteira): (bool, bool) = sqlx::query_as(
+        "WITH base AS MATERIALIZED (
+             SELECT app.autorizado($1, $2, NULL, 'ver') AS fazenda_inteira,
+                    COALESCE((SELECT c.pessoa_id = $3 FROM app.contexto() c), false) AS mesma_pessoa
+         )
+         SELECT (CASE WHEN b.fazenda_inteira THEN true ELSE EXISTS (
+                     SELECT 1 FROM app.sub_area s
+                     WHERE s.empresa_id = $1 AND s.fazenda_id = $2 AND app.autorizado($1, $2, s.id, 'ver')
+                 ) END) AND b.mesma_pessoa,
+                b.fazenda_inteira AND b.mesma_pessoa
+         FROM base b",
+    )
+    .bind(empresa)
+    .bind(fazenda)
+    .bind(pessoa)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(AlcanceFazenda { visivel, inteira })
+}
+
+// Publicar camada (chave `publicar_camada`, catálogo da 0012): fazenda inteira, sem sub-área (alvo sem sub-área não
+// alcança concessão de sub-área). Mesma app.autorizado de pode_na_transacao_com_regra, sem lista de papéis.
+pub async fn pode_publicar_na_transacao(
     tx: &mut Transaction<'_, Postgres>,
     pessoa: i64,
     empresa: i64,
     fazenda: i64,
 ) -> Result<bool, ErroBanco> {
     let (permitido,): (bool,) = sqlx::query_as(
-        "SELECT (app.autorizado($1, $2, NULL, 'ver') OR EXISTS (
-             SELECT 1 FROM app.sub_area s
-             WHERE s.empresa_id = $1 AND s.fazenda_id = $2 AND app.autorizado($1, $2, s.id, 'ver')
-         )) AND COALESCE((SELECT c.pessoa_id = $3 FROM app.contexto() c), false)",
+        "SELECT app.autorizado($1, $2, NULL, 'publicar_camada') AND COALESCE((SELECT c.pessoa_id = $3 FROM app.contexto() c), false)",
     )
     .bind(empresa)
     .bind(fazenda)
@@ -569,6 +673,11 @@ pub async fn pode_na_transacao_com_regra(
     let chave = match acao {
         Acao::Ver => "ver",
         Acao::Editar => "editar",
+        Acao::CriarFazenda => "criar_fazenda",
+        Acao::CriarSubArea => "criar_sub_area",
+        Acao::Renomear => "renomear",
+        Acao::LancarMatricula => "lancar_matricula",
+        Acao::TornarRevisaoVigente => "tornar_revisao_vigente",
     };
     let (permitido,): (bool,) = sqlx::query_as(
         "SELECT app.autorizado($1, $2, $3, $4, NULL, $5) AND COALESCE((SELECT c.pessoa_id = $6 FROM app.contexto() c), false)",
@@ -938,8 +1047,8 @@ fn consultas_da_semente() -> impl Iterator<Item = &'static str> {
 
 // Conteúdo de cada tabela depois de uma semente em tabelas vazias. Roda dentro de um SAVEPOINT: as tabelas são
 // esvaziadas, a semente é refeita, lê-se o conteúdo para o Rust, e o ROLLBACK TO devolve o estado real. TRUNCATE é
-// transacional no Postgres. A migração 0011 grava em `app.permissao` e `app.cargo_permissao` (ver_tabela_atributos), que são
-// tabelas da semente: a linha da migração tem o mesmo id e o mesmo texto da semente (sintetico.sql), então a comparação fecha.
+// transacional no Postgres. `app.permissao` não entra na comparação (saiu de `tabelas_da_semente`): as migrações a gravam com
+// ids fixos. `app.cargo_permissao` entra; a 0011 também grava nela `ver_tabela_atributos`.
 async fn conteudos_de_referencia(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tabelas: &[&str],
@@ -1021,6 +1130,10 @@ fn tabelas_da_semente() -> Vec<&'static str> {
                 .next()
         })
         .filter(|tabela| *tabela != "rls_segredo")
+        // O catálogo `app.permissao` é gravado pelas migrações (0011 e 0012, com 44 ações do Django e 'ver_tabela_atributos').
+        // A semente só acrescenta 'ver' e 900 com ON CONFLICT: comparar a tabela com a referência da semente daria
+        // BancoNaoSintetico em toda homologação migrada. Fonte única: a migração, sem repetir as linhas no sintetico.sql.
+        .filter(|tabela| *tabela != "permissao")
         .collect();
     tabelas.sort_unstable();
     tabelas.dedup();

@@ -85,13 +85,16 @@ async fn transacao_com_contexto_e_lock_timeout_local_sem_statement_timeout_globa
         .unwrap();
     assert!(local);
     let (lock_tx, statement_tx): (bool, bool) = sqlx::query_as(
-        "SELECT current_setting('lock_timeout')::interval = interval '5 seconds', current_setting('statement_timeout')::interval = interval '0'",
+        "SELECT current_setting('lock_timeout')::interval = interval '5 seconds', current_setting('statement_timeout')::interval = interval '30 seconds'",
     )
     .fetch_one(&mut *tx)
     .await
     .unwrap();
     assert!(lock_tx, "lock_timeout local deveria ser 5 s");
-    assert!(statement_tx, "statement_timeout global deveria continuar 0");
+    assert!(
+        statement_tx,
+        "statement_timeout local deveria ser 30 s (a global segue 0, medida acima)"
+    );
     let argumento: i32 = sqlx::query_scalar("SELECT $1::integer")
         .bind(42)
         .fetch_one(&mut *tx)

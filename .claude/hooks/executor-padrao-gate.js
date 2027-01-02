@@ -160,7 +160,7 @@ function chaveGemini(executor) {
 // tem wrapper próprio (OpenCode); Luna segue pelo Hermes.
 function chamadaDoExecutor(executor) {
   if (executor === 'deepseek') return WRAPPER_DEEPSEEK;
-  if (executor === 'luna') return `phati-executor-hermes --${executor}`;
+  if (executor === 'luna') return `${WRAPPER_DEEPSEEK} --${executor}`;
   const chave = chaveGemini(executor);
   return chave ? `${WRAPPER_GEMINI} ${chave}` : `phati-executor-${executor}`;
 }
@@ -258,6 +258,7 @@ function lerEstado(caminho) {
     pedido_tarefa: VALIDOS.has(executor(dados.pedido_tarefa)) ? executor(dados.pedido_tarefa) : null,
     // Estado antigo, sem o campo, lê como false.
     espera: dados.espera === true,
+    ...(dados.falha_luna === true ? { falha_luna: true } : {}),
     ...(fallbacks.length > 0 ? { fallbacks } : {}),
   };
 }
@@ -273,6 +274,7 @@ function salvarEstado(caminho, estado) {
       pedido_tarefa: estado.pedido_tarefa ?? null,
       espera: estado.espera === true,
     };
+    if (estado.falha_luna === true) dados.falha_luna = true;
     const fallbacks = Array.isArray(estado.fallbacks)
       ? estado.fallbacks.filter((x) => FALLBACKS.has(x))
       : [];
@@ -377,6 +379,11 @@ function atualizarEstado(estado, delta) {
   if (Object.prototype.hasOwnProperty.call(delta, 'padrao')) novo.padrao = delta.padrao;
   if (Object.prototype.hasOwnProperty.call(delta, 'pedido_tarefa')) novo.pedido_tarefa = delta.pedido_tarefa;
   if (Object.prototype.hasOwnProperty.call(delta, 'espera')) novo.espera = delta.espera === true;
+  if (estado.falha_luna === true) novo.falha_luna = true;
+  if (Object.prototype.hasOwnProperty.call(delta, 'falha_luna')) {
+    if (delta.falha_luna === true) novo.falha_luna = true;
+    else delete novo.falha_luna;
+  }
   if (Object.prototype.hasOwnProperty.call(delta, 'fallbacks')) {
     novo.fallbacks = [...new Set(delta.fallbacks.filter((x) => FALLBACKS.has(x)))];
   }
@@ -513,8 +520,9 @@ function processarPrompt(entrada, home) {
   const delta = interpretarPrompt(entrada.prompt);
   const espera = esperaNoPrompt(entrada.prompt);
   atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => {
-    if (!delta.mudou && atual.espera === espera) return null;
-    const deltaEstado = { ...delta, espera };
+    if (!delta.mudou && atual.espera === espera && !atual.falha_luna) return null;
+    // Falha recuperável do Luna vale até o próximo prompt do mantenedor.
+    const deltaEstado = { ...delta, espera, falha_luna: false };
     if (delta.fallback) deltaEstado.fallbacks = [...(atual.fallbacks || []), delta.fallback];
     return atualizarEstado(atual, deltaEstado);
   });
@@ -630,7 +638,7 @@ function decidirPicoBash(comando, janela, home) {
   const recusada = janelaPicoRecusada(home, janela);
   if (!recusada && janelaPicoAprovada(home, janela)) return null;
   for (const inv of analisarInvocacoes(comando)) {
-    const deepseek = inv.wrapper === WRAPPER_DEEPSEEK
+    const deepseek = (inv.wrapper === WRAPPER_DEEPSEEK && !inv.flags.has('--luna'))
       || (inv.wrapper === WRAPPER_HERMES && inv.flags.has('--deepseek'));
     if (!deepseek) continue;
     if (recusada) return RECUSA_DEEPSEEK_MSG;
@@ -654,8 +662,11 @@ function motivoHaiku(wrapperChamado) {
 // Wrapper direto do DeepSeek (OpenCode) passa quando o DeepSeek é o executor efetivo do
 // chat (pedido ou padrão), sem autorização de fallback; fora disso exige a autorização
 // nominal. Ponto único: o delegar-executor-gate usa esta mesma regra.
-function wrapperDeepseekLiberado(efetivo, fallbacks) {
-  return efetivo === 'deepseek' || (Array.isArray(fallbacks) && fallbacks.includes('deepseek'));
+// `falhaLuna`: o Luna falhou de forma recuperável neste turno (PostToolUse); o DeepSeek entra no lugar.
+function wrapperDeepseekLiberado(efetivo, fallbacks, falhaLuna = false) {
+  return efetivo === 'deepseek'
+    || (efetivo === 'luna' && falhaLuna === true)
+    || (Array.isArray(fallbacks) && fallbacks.includes('deepseek'));
 }
 
 function decidirBash(comando, efetivo, estado = {}) {
@@ -668,7 +679,7 @@ function decidirBash(comando, efetivo, estado = {}) {
   const fallbacks = Array.isArray(estado.fallbacks) ? estado.fallbacks : [];
   for (const inv of invocacoes) {
     if ((inv.wrapper === WRAPPER_CODEX && !fallbacks.includes('codex'))
-      || (inv.wrapper === WRAPPER_DEEPSEEK && !wrapperDeepseekLiberado(efetivo, fallbacks))) {
+      || (inv.wrapper === WRAPPER_DEEPSEEK && !inv.flags.has('--luna') && !wrapperDeepseekLiberado(efetivo, fallbacks, estado.falha_luna === true))) {
       return `wrapper direto ${inv.wrapper} negado; autorização nominal de fallback do mantenedor necessária, sem fallback automático`;
     }
   }
@@ -687,6 +698,11 @@ function decidirBash(comando, efetivo, estado = {}) {
     if (inv.wrapper === WRAPPER_HERMES) {
       const perfil = perfilHermes(inv);
       if (!perfil || perfil === efetivo) continue;
+      return efetivo === 'haiku' ? motivoHaiku(inv.wrapper) : motivoExecutor(efetivo);
+    }
+    // Luna pelo wrapper OpenCode (`--luna`): só passa com o Luna como executor efetivo.
+    if (inv.wrapper === WRAPPER_DEEPSEEK && inv.flags.has('--luna')) {
+      if (efetivo === 'luna') continue;
       return efetivo === 'haiku' ? motivoHaiku(inv.wrapper) : motivoExecutor(efetivo);
     }
     // Gemini tem duas chaves: a chamada tem de usar a do executor efetivo, sem trocar.
@@ -865,6 +881,49 @@ function bloqueadaPelaEspera(entrada, input) {
   return chamadaDeExecutor(entrada, input);
 }
 
+// Contrato antes da fatia (decisão do mantenedor, 2026-12-27): pedido a executor de código
+// (subagent_type executor) traz as quatro linhas com conteúdo, ou `Sem código: <motivo>`.
+// Fontes: arXiv 2612.04613 (menor mudança), 2609.35357 (listar interfaces), 2606.08135
+// (planejar com testes), 2603.24755 (planejar custou 12% a mais). Regex com [ \t], não \s,
+// para não casar a linha seguinte.
+const SUBAGENTES_DE_CODIGO = new Set(['executor']);
+const LINHA = (rotulo) => new RegExp(`^[ \\t]*(?:[-*][ \\t]*)?${rotulo}[ \\t]*(\\S.*)$`, 'im');
+const SEM_CODIGO = /^[ \t]*(?:[-*][ \t]*)?Sem c[oó]digo:[ \t]*(.*)$/im;
+const CAMPOS_DE_CODIGO = [
+  { rotulo: 'Regras:', re: LINHA('Regras:'), oQue: '`Regras:` com as regras do pedido, uma por linha' },
+  { rotulo: 'Reaproveitar:', re: LINHA('Reaproveitar:'), oQue: '`Reaproveitar:` com `caminho:linha` de função ou arquivo já existente, ou `nada, medido por <comando>`' },
+  { rotulo: 'Assinaturas novas:', re: LINHA('Assinaturas novas:'), oQue: '`Assinaturas novas:` com a assinatura de cada função nova, ou `nenhuma`' },
+  { rotulo: 'Testes:', re: LINHA('Testes:'), oQue: '`Testes:` com a lista de casos, um por regra, caminho feliz e infeliz' },
+];
+const CAMINHO_LINHA = /[\w./-]+:\d+/;
+const NADA_MEDIDO = /^nada,\s*medido por\s+\S/i;
+
+// Devolve o que falta no contrato do pedido; lista vazia = pedido aceito.
+function faltaNoContrato(pedido) {
+  const texto = typeof pedido === 'string' ? pedido : '';
+  const sem = SEM_CODIGO.exec(texto);
+  if (sem) return sem[1].trim() ? [] : ['`Sem código: <motivo>`, com o motivo na mesma linha'];
+  const falta = [];
+  for (const campo of CAMPOS_DE_CODIGO) {
+    const m = campo.re.exec(texto);
+    if (!m) {
+      falta.push(campo.oQue);
+    } else if (campo.rotulo === 'Reaproveitar:' && !CAMINHO_LINHA.test(m[1]) && !NADA_MEDIDO.test(m[1].trim())) {
+      falta.push(campo.oQue);
+    }
+  }
+  return falta;
+}
+
+function recusaPedidoDeCodigo(input) {
+  if (!SUBAGENTES_DE_CODIGO.has(input.subagent_type)) return null;
+  const falta = faltaNoContrato(typeof input.prompt === 'string' ? input.prompt : '');
+  if (falta.length === 0) return null;
+  return 'pedido de código sem o contrato. Faltam: ' + falta.join('; ')
+    + '. Ponha as linhas antes do código, ou `Sem código: <motivo>` se o pedido não escreve código. '
+    + 'Depois de duas correções falhas no mesmo ponto, executor novo com o pedido reescrito.';
+}
+
 // Estado existente e ilegível: não se sabe o padrão, então nega acionar executor até o
 // mantenedor gravar de novo (um prompt com "X como padrão"). Fail-closed.
 const MSG_ESTADO_INVALIDO = 'o arquivo de estado desta sessão está ilegível, então não dá para saber o executor padrão; '
@@ -898,17 +957,17 @@ function decidirPreToolUse(entrada, estado, home, agora) {
     return decidirBash(input.command, efetivo, estado);
   }
 
-  if (!efetivo) return null;
-
   if (entrada.tool_name === 'Agent') {
     const sub = input.subagent_type;
-    if ((sub === 'executor' || sub === 'ajudante-haiku') && efetivo !== 'haiku') {
-      // Mantenedor recusou o DeepSeek nesta janela de pico: o Haiku é o caminho.
-      if (efetivo === 'deepseek' && janelaPicoRecusada(base, janela)) return null;
+    // Mantenedor recusou o DeepSeek nesta janela de pico: o Haiku é o caminho.
+    const liberadoPeloPico = efetivo === 'deepseek' && janelaPicoRecusada(base, janela);
+    if (efetivo && efetivo !== 'haiku' && (sub === 'executor' || sub === 'ajudante-haiku') && !liberadoPeloPico) {
       return motivoExecutor(efetivo);
     }
-    return null;
+    return recusaPedidoDeCodigo(input);
   }
+
+  if (!efetivo) return null;
 
   if (entrada.tool_name === 'AskUserQuestion') {
     return decidirAskUserQuestion(input, efetivo, janela, base);
@@ -972,12 +1031,17 @@ function gravarEspera(entrada, home, respostas) {
 // resposta da conta grava gemini-ph/gemini-tati (decisão do mantenedor, 2026-12-14).
 const PERGUNTA_EXECUTOR_CHAT = 'Qual executor usar neste chat?';
 const ESCOLHA_GEMINI = 'Gemini';
+// Luna é o executor padrão (decisão do mantenedor, 2026-12-28); Haiku vira opção manual.
 const OPCOES_EXECUTOR_CHAT = {
-  'Haiku (Recomendado)': 'haiku',
-  DeepSeek: 'deepseek',
   Luna: 'luna',
-  [ESCOLHA_GEMINI]: null,
+  DeepSeek: 'deepseek',
+  Haiku: 'haiku',
 };
+// Rótulo da resposta sem o sufixo de recomendação: "Luna (Recommended)" e "Luna (Recomendado)" são a mesma opção.
+const SUFIXO_RECOMENDADO = /\s*\((recomendado|recommended)\)\s*$/i;
+function rotuloBase(rotulo) {
+  return String(rotulo).replace(SUFIXO_RECOMENDADO, '').trim();
+}
 const PERGUNTA_GEMINI_CHAT = 'Qual conta Gemini usar neste chat?';
 const OPCOES_GEMINI_CHAT = {
   PH: 'gemini-ph',
@@ -997,11 +1061,11 @@ function padraoDaEscolha(perguntas, respostas) {
   };
   if (inclui(PERGUNTA_EXECUTOR_CHAT)) {
     const escolha = respostas[PERGUNTA_EXECUTOR_CHAT];
-    if (escolha === ESCOLHA_GEMINI) return comConta();
-    if (typeof escolha === 'string' && Object.prototype.hasOwnProperty.call(OPCOES_EXECUTOR_CHAT, escolha)) {
-      return OPCOES_EXECUTOR_CHAT[escolha] || null;
-    }
-    return null;
+    if (typeof escolha !== 'string') return null;
+    const base = rotuloBase(escolha);
+    if (base === ESCOLHA_GEMINI) return comConta();
+    const chave = Object.keys(OPCOES_EXECUTOR_CHAT).find((k) => rotuloBase(k) === base);
+    return chave === undefined ? null : OPCOES_EXECUTOR_CHAT[chave] || null;
   }
   // Segunda pergunta numa chamada própria: vale o rótulo exato da conta.
   return inclui(PERGUNTA_GEMINI_CHAT) ? comConta() : null;
@@ -1017,7 +1081,28 @@ function gravarPadraoEscolhido(entrada, home, perguntas, respostas) {
   atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => atualizarEstado(atual, { padrao, pedido_tarefa: null }));
 }
 
+// Falha recuperável do Luna: wrapper Hermes ou OpenCode com --luna que saiu com
+// `status: indisponivel` (ex.: luna_wrapper_ausente) ou com o marcador de falha recuperável.
+// Lê o resultado real do Bash, não o texto do Agent, para liberar o Haiku.
+function falhaRecuperavelLuna(entrada) {
+  const comando = entrada.tool_input && entrada.tool_input.command;
+  const resposta = entrada.tool_response && typeof entrada.tool_response === 'object' ? entrada.tool_response : {};
+  const saida = typeof resposta.stdout === 'string' ? resposta.stdout : '';
+  const lunaChamado = analisarInvocacoes(comando).some((inv) => (
+    (inv.wrapper === WRAPPER_HERMES || inv.wrapper === WRAPPER_DEEPSEEK) && inv.flags.has('--luna')
+  ));
+  return lunaChamado && (/^status: indisponivel$/m.test(saida) || /falha recuper[aá]vel do luna/i.test(saida));
+}
+
 function processarPostToolUse(entrada, home) {
+  if (entrada && entrada.tool_name === 'Bash') {
+    if (sessaoValida(entrada.session_id) && falhaRecuperavelLuna(entrada)) {
+      // Falha recuperável do Luna libera o DeepSeek pelo mesmo wrapper OpenCode, não o Haiku.
+      // Liberação só até o próximo prompt (gravarEspera zera falha_luna), sem gravar fallback.
+      atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => atualizarEstado(atual, { falha_luna: true }));
+    }
+    return;
+  }
   if (!entrada || typeof entrada !== 'object' || entrada.tool_name !== 'AskUserQuestion') return;
   const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
   const resposta = entrada.tool_response && typeof entrada.tool_response === 'object' ? entrada.tool_response : {};
@@ -1064,6 +1149,7 @@ module.exports = {
   interpretarPrompt,
   decidirPreToolUse,
   decidirBash,
+  faltaNoContrato,
   wrapperDeepseekLiberado,
   WRAPPER_DEEPSEEK,
   analisarInvocacoes,

@@ -9,6 +9,7 @@ const dadosValidos = {
 	pai_id: 100,
 	arquivada: false,
 	fazenda_id: 20,
+	menu: { cadastrar_dentro: true },
 	arvore: [{ id: 102, nome: 'Neta', nivel: 3, filhos: [] }]
 };
 
@@ -45,6 +46,7 @@ describe('lerDadosSubarea (resposta de /dados)', () => {
 		expect(dados.nivel).toBe(2);
 		expect(dados.nomeNivel).toBe('Quadra');
 		expect(dados.paiId).toBe(100);
+		expect(dados.menu.cadastrarDentro).toBe(true);
 		expect(dados.dentro.map((no) => no.id)).toEqual([102]);
 	});
 
@@ -53,7 +55,14 @@ describe('lerDadosSubarea (resposta de /dados)', () => {
 		expect(() => lerDadosSubarea({ ...dadosValidos, nome: 7 })).toThrow('sub-área fora da forma');
 		expect(() => lerDadosSubarea({ ...dadosValidos, nivel: 1.5 })).toThrow('sub-área fora da forma');
 		expect(() => lerDadosSubarea({ ...dadosValidos, arquivada: 'não' })).toThrow('sub-área fora da forma');
+		expect(() => lerDadosSubarea({ ...dadosValidos, menu: {} })).toThrow('sub-área fora da forma');
+		expect(() => lerDadosSubarea({ ...dadosValidos, menu: { cadastrar_dentro: 'sim' } })).toThrow('sub-área fora da forma');
 		expect(() => lerDadosSubarea({ ...dadosValidos, arvore: 'x' })).toThrow();
+	});
+
+	it('caso negado: menu.cadastrar_dentro false não oferece a ação', () => {
+		const dados = lerDadosSubarea({ ...dadosValidos, menu: { cadastrar_dentro: false } });
+		expect(dados.menu.cadastrarDentro).toBe(false);
 	});
 
 	it('caso infeliz: nome do nível ausente vira null, e rotuloDoNivel mostra "Sem informação"', () => {

@@ -7,19 +7,41 @@ use web::login::{AcaoAuditoria, ErroLogin, registrar_auditoria};
 async fn auditoria_e_contador_desfazem_juntos_no_rollback_e_allowlist_reprova_chave_extra() {
     let (pool, base, nome) = common::banco_isolado().await;
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("UPDATE app.pessoa SET falhas_login=5 WHERE id=7")
+    sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (10, 'Empresa Sintetica') ON CONFLICT DO NOTHING")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app.pessoa SET falhas_login=5, empresa_origem_id=10 WHERE id=7")
         .execute(&mut *tx)
         .await
         .unwrap();
     registrar_auditoria(&mut tx, Some(7), AcaoAuditoria::ContaBloqueada, Some(30))
         .await
         .unwrap();
-    let (pessoa_id, acao, detalhe): (Option<i64>, String, String) =
-        sqlx::query_as("SELECT pessoa_id, acao, detalhe::text FROM app.evento_auditoria")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-    assert_eq!((pessoa_id, acao.as_str()), (Some(7), "conta_bloqueada"));
+    // Django `conta_bloqueada` (login.py:38): sem ator (pessoa_id NULL), alvo é a própria pessoa e a empresa é a de origem dela.
+    let (pessoa_id, acao, detalhe, alvo_tipo, alvo_id, empresa_id): (
+        Option<i64>,
+        String,
+        String,
+        String,
+        Option<i64>,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT pessoa_id, acao, detalhe::text, alvo_tipo, alvo_id, empresa_id FROM app.evento_auditoria",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            pessoa_id,
+            acao.as_str(),
+            alvo_tipo.as_str(),
+            alvo_id,
+            empresa_id
+        ),
+        (None, "conta_bloqueada", "Pessoa", Some(7), Some(10))
+    );
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&detalhe).unwrap(),
         json!({"segundos": 30})

@@ -101,19 +101,12 @@ async fn so_sub_area_nao_altera_a_fazenda_inteira() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    // Negativo: o papel app não tem UPDATE em app.fazenda (42501). Não se dá GRANT aqui: o banco de teste é
-    // compartilhado entre os processos do nextest, e o privilégio ficaria para os outros testes.
-    let erro = sqlx::query("UPDATE app.fazenda SET nome = 'Trocado pela sub-area' WHERE id = 20")
+    // Negativo: o papel app tem UPDATE de nome (0025), mas a RLS não mostra a linha a quem só tem a sub-área.
+    let linhas = sqlx::query("UPDATE app.fazenda SET nome = 'Trocado pela sub-area' WHERE id = 20")
         .execute(&mut *tx)
         .await
-        .expect_err("sub-área não pode alterar a fazenda");
-    let codigo = erro
-        .as_database_error()
-        .and_then(|e| e.code().map(|c| c.to_string()));
-    assert_eq!(
-        codigo.as_deref(),
-        Some("42501"),
-        "permissão negada na escrita: {erro}"
-    );
+        .unwrap()
+        .rows_affected();
+    assert_eq!(linhas, 0, "sub-área não pode alterar a fazenda");
     tx.rollback().await.unwrap();
 }

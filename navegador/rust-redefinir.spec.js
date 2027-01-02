@@ -30,7 +30,7 @@ test('segredo inventado é recusado pelo servidor e encerra a tela com o link in
   await page.getByLabel('Senha nova', { exact: true }).fill('Senha-Inventada-Um-2027');
   await page.getByLabel('Repita a senha', { exact: true }).fill('Senha-Inventada-Um-2027');
   await page.getByRole('button', { name: 'Salvar senha' }).click();
-  await expect(page.getByRole('alert')).toHaveText('Este link não vale mais. Peça um novo link de redefinição.');
+  await expect(page.getByRole('alert')).toHaveText('Este link não vale mais. Use "Esqueci minha senha" para receber um novo.');
   await expect(page.getByRole('button', { name: 'Salvar senha' })).toHaveCount(0);
 });
 
@@ -42,7 +42,7 @@ test('senha aceita (204) mostra a confirmação e o link Entrar, sem formulário
   await page.getByLabel('Senha nova', { exact: true }).fill('Senha-Inventada-Um-2027');
   await page.getByLabel('Repita a senha', { exact: true }).fill('Senha-Inventada-Um-2027');
   await page.getByRole('button', { name: 'Salvar senha' }).click();
-  await expect(page.getByRole('status')).toHaveText('Senha alterada. Entre no aplicativo com a senha nova.');
+  await expect(page.getByRole('status')).toHaveText('Senha salva. Entre com seu CPF e a senha nova.');
   await expect(page.getByRole('button', { name: 'Salvar senha' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/entrar');
 });

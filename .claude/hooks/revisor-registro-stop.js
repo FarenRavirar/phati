@@ -28,7 +28,7 @@ const path = require('node:path');
 
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { spawnSync } = require('node:child_process');
-const { raizRepo, skillsObrigatorias, registrar } = require(path.join(__dirname, '..', '..', 'scripts', 'revisao-pre-commit.js'));
+const { raizRepo, skillsObrigatorias, skillsDeChamadas, registrar } = require(path.join(__dirname, '..', '..', 'scripts', 'revisao-pre-commit.js'));
 const { planejarRevisao, consolidarRevisao, gravarRegistro } = require(path.join(__dirname, '..', '..', 'scripts', 'revisao-delta.js'));
 
 const AGENTE = 'revisor-pre-commit';
@@ -41,20 +41,11 @@ function bloqueantesDoRelatorio(texto) {
   return ultimo;
 }
 
-// Skills do lock que aparecem no transcript: Skill (input.skill), Read ou Bash `rtk read` de
-// .agents/skills/<s>/SKILL.md.
-// `rtk read` no Bash: AGENTS.md §Ferramentas e T0 manda `rtk` no lugar do comando cru; medido em
-// ~/.claude/projects/-home-ubuntu-phati-dev/783d8aee-2fb8-4332-bd0b-879aadf872a2/subagents/agent-a0eee964356ac34a9.jsonl:41
-// (tool_use `Bash`, `input.command` com `rtk read .agents/skills/$s/SKILL.md`), o revisor lê os SKILL.md
-// por `rtk read`. Só conta um comando único e ancorado, sem encadear (`;`, `&&`, `||`, `|`, redirecionamento,
-// `$(`, crase ou quebra de linha), para não forjar leitura com `echo`/`cat`.
-const RTK_READ_SKILL = /^rtk read( +-\S+)* +(?:"|')?(\S*\.agents\/skills\/([^/\s"']+)\/SKILL\.md)(?:"|')?$/;
-const COMANDO_ENCADEADO = /[;&|`<>\r\n]|\$\(/;
-
+// Extrai as chamadas de ferramenta do transcript e delega a regra única de skillsDeChamadas.
 function skillsCarregadas(transcriptPath) {
   const caminho = transcriptPath.startsWith('~') ? path.join(os.homedir(), transcriptPath.slice(1)) : transcriptPath;
   const linhas = fs.readFileSync(caminho, 'utf8').split('\n');
-  const achadas = new Set();
+  const chamadas = [];
   for (const linha of linhas) {
     let obj;
     try {
@@ -65,26 +56,15 @@ function skillsCarregadas(transcriptPath) {
     const blocos = obj && obj.message && Array.isArray(obj.message.content) ? obj.message.content : [];
     for (const b of blocos) {
       if (!b || b.type !== 'tool_use' || !b.input) continue;
-      if (b.name === 'Skill' && typeof b.input.skill === 'string') achadas.add(b.input.skill.replace(/^.*:/, ''));
-      if (b.name === 'Read' && typeof b.input.file_path === 'string') {
-        const m = b.input.file_path.match(/\.agents\/skills\/([^/]+)\/SKILL\.md$/);
-        if (m) achadas.add(m[1]);
-      }
-      if (b.name === 'Bash' && typeof b.input.command === 'string') {
-        const comando = b.input.command.trim();
-        if (!COMANDO_ENCADEADO.test(comando)) {
-          const m = comando.match(RTK_READ_SKILL);
-          if (m) achadas.add(m[3]);
-        }
-      }
+      chamadas.push({ nome: b.name, entrada: b.input });
     }
   }
-  return achadas;
+  return skillsDeChamadas(chamadas);
 }
 
 // Repositório em que o revisor trabalhou. O revisor emite a linha `repositorio: <caminho absoluto>` (a
 // última vale): o worktree revisado. O cwd do hook pode ser o tree principal, então a linha é o alvo.
-// Valida que o caminho existe, é raiz de worktree e é do mesmo projeto (git-common-dir igual ao do cwd).
+// Valida que o caminho existe, é raiz de worktree e é do mesmo projeto (git-common-dir igual ao do cwd, ou ao do hook).
 const LINHA_REPOSITORIO = /^repositorio:\s*(.+?)\s*$/gm;
 
 function gitSaida(dir, args) {
@@ -105,7 +85,8 @@ function repositorioDoRelatorio(texto, cwdHook) {
     return c ? fs.realpathSync(c) : null;
   };
   const comumDoRelatorio = comum(real);
-  const comumDoHook = comum(cwdHook);
+  // cwd fora de repositório (pasta da thread): o projeto de referência é o do próprio hook.
+  const comumDoHook = comum(cwdHook) || comum(path.join(__dirname, '..', '..'));
   if (!comumDoHook || comumDoRelatorio !== comumDoHook) return { motivo: 'repositorio do relatório é de outro projeto: ' + ultimo };
   return { raiz: real };
 }
@@ -163,7 +144,7 @@ function decidir(payload) {
   if (bloqueantesDoRelatorio(texto) !== 0) {
     return { acao: 'nao-registrar', motivo: 'última linha "bloqueantes:" do relatório ausente ou diferente de 0' };
   }
-  const r = registrar(raiz, { skills: obrigatorias, bloqueantes: 0 });
+  const r = registrar(raiz, { skills: obrigatorias, bloqueantes: 0, executor: 'subagente', modelo: 'haiku' });
   if (!r.ok) return { acao: 'nao-registrar', motivo: r.motivo };
   return { acao: 'registrado', hash: r.hash, raiz };
 }

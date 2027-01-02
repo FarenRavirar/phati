@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// Descoberta dos testes node de scripts/ (`testes:node` em scripts/package.json). Os padrões são relativos a scripts.
+// Descoberta dos testes node de scripts/ e dos plugins/harness (`testes:node` em scripts/package.json).
+// Os padrões são relativos a scripts (daí `../harness` e `../.opencode`).
 // A trava (trava-suite.js) envolve este script sem alvo, então a suíte local continua negada.
 
 const fs = require('node:fs');
@@ -8,7 +9,12 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { OPCOES_COM_VALOR } = require('./trava-suite.js');
 
-const PADROES = ['*.test.js', 'turbo/*.test.js'];
+const PADROES = [
+  '*.test.js',
+  'turbo/*.test.js',
+  '../harness/**/*.test.js',
+  '../.opencode/**/*.test.js',
+];
 
 // Lista os testes de `<raiz>/scripts`, relativos a scripts/. Sem scripts/, lança erro: não roda suíte em pasta errada.
 function listar(raiz) {

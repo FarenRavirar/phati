@@ -87,6 +87,10 @@ pub const ACOES: &[&str] = &[
     "data_referencia_alterada",
     "login_sucesso",
     "login_falha",
+    "cartorio_cadastrado",
+    "matricula_lancada",
+    "matricula_ajustada",
+    "matricula_vigente",
 ];
 
 /// Chaves que cada ação pode gravar no detalhe. Ação sem entrada aqui grava `{}`.
@@ -209,7 +213,7 @@ pub const CAMPOS_PERMITIDOS: &[(&str, &[&str])] = &[
         "concessao_criada",
         &["pessoa_id", "cargo_id", "fazenda_id", "sub_area_id"],
     ),
-    ("concessao_revogada", &["pessoa_id"]),
+    ("concessao_revogada", &["pessoa_id", "motivo"]),
     (
         "titularidade_transferida",
         &["de", "para", "pessoa_id", "justificativa"],

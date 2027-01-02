@@ -1,0 +1,20 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "context7": {
+        "type": "local",
+        "command": ["node", ".claude/mcp/servidor-mcp.js", "context7"]
+      },
+      "phati-executor": {
+        "type": "local",
+        "command": ["node", "scripts/phati-executor-mcp.js"]
+      },
+      "magic": {
+        "type": "local",
+        "command": ["node", ".claude/mcp/servidor-mcp.js", "magic"],
+        "disabled": true
+      }
+    }
+  }
+}

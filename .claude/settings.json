@@ -1,9 +1,13 @@
 {
   "permissions": {
-    "defaultMode": "default",
     "disableBypassPermissionsMode": "disable",
     "blockReadsOutsideWorkingDirectories": false,
     "blockWritesOutsideWorkingDirectories": false,
+    "additionalDirectories": [
+      "../.claude",
+      "../.config/ponytail",
+      "../phati-specs"
+    ],
     "allow": [
       "Edit",
       "Write",
@@ -159,15 +163,17 @@
     ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/caveman-resposta-final.js\"" }] },
-      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/recursos-locais-gate.js\"" }] }
+      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/recursos-locais-gate.js\"" }] },
+      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sugestoes-pendentes.js\"" }] }
     ],
     "PreToolUse": [
+      {"matcher":"Agent|Workflow|SendMessage|Bash|Edit|Write|mcp__phati-executor__phati_executor|AskUserQuestion","hooks":[{"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-executor-gate.js\""}]},
       {
         "matcher": "Read",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rtk-read-gate.js\"" }]
       },
       {
-        "matcher": "Bash",
+        "matcher": "Bash|mcp__phati-executor__phati_executor",
         "hooks": [
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/regra-negada-explicada.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rtk-enforce.js\"" },
@@ -190,12 +196,16 @@
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" }]
       },
       {
-        "matcher": "Bash|Edit|Write|NotebookEdit",
+        "matcher": "Bash|mcp__phati-executor__phati_executor|Edit|Write|NotebookEdit",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/delegar-executor-gate.js\"" }]
       },
       {
-        "matcher": "Read|Grep|Glob|Edit|Write|Bash",
+        "matcher": "Read|Grep|Glob|Edit|Write|Bash|mcp__phati-executor__phati_executor",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/segredos-gate.js\"" }]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lockfile-gate.js\"" }]
       },
       {
         "matcher": "AskUserQuestion",
@@ -206,39 +216,53 @@
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-paridade-django.js\"" }]
       },
       {
-        "matcher": "Agent|Bash|AskUserQuestion",
+        "matcher": "Agent|Bash|mcp__phati-executor__phati_executor|AskUserQuestion",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
-      },
-      {
-        "matcher": "Skill|Bash",
-        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" }]
       }
     ],
     "PostToolUse": [
+      {"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-executor-gate.js\""}]},
+      {"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/aprovacao-clique.js\""}]},
       {
         "matcher": "AskUserQuestion",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
       },
       {
-        "matcher": "AskUserQuestion",
-        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" }]
+        "matcher": "Bash|mcp__phati-executor__phati_executor",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
       },
       {
-        "matcher": "Edit|Write|Bash",
+        "matcher": "Edit|Write|Bash|mcp__phati-executor__phati_executor",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-migracao.js\"" }]
       },
       {
         "matcher": "Edit|Write",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/aprendizado-vira-barreira.js\"" }]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/formatar-rust.js\"" }]
+      },
+      {
+        "matcher": "AskUserQuestion|Bash|mcp__phati-executor__phati_executor|Edit|Write|Agent|WebFetch|WebSearch",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sugestoes-pendentes.js\"" }]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/avisar-notificacao.js\"" }]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/parar-tudo.js\"" },
+          {"type":"command","command":"node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-executor-gate.js\""},
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-sessao.js\"" },
-          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" },
-          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" }
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sugestoes-pendentes.js\"" }
         ]
       }
     ]
@@ -247,6 +271,11 @@
     "ponytail@ponytail": true,
     "humanizer@humanizer": true,
     "caveman@caveman": true,
-    "pyright-lsp@claude-plugins-official": true
-  }
+    "pyright-lsp@claude-plugins-official": true,
+    "rust-analyzer-lsp@claude-plugins-official": true
+  },
+  "enabledMcpjsonServers": ["context7", "phati-executor"],
+  "disabledMcpjsonServers": ["magic"],
+  "outputStyle": "Concise",
+  "agent": "orquestrador"
 }

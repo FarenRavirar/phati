@@ -8,7 +8,7 @@ use sqlx::PgPool;
 
 async fn preparar(pool: &PgPool) {
     common::inserir_catalogo(pool).await;
-    sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (2311, 'Empresa Outra Sintetica') ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (2311, 'Empresa Niveis Sintetica') ON CONFLICT DO NOTHING")
         .execute(pool)
         .await
         .unwrap();

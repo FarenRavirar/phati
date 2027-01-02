@@ -39,6 +39,22 @@ fn profundidade(nos: &serde_json::Value) -> usize {
         .unwrap_or(0)
 }
 
+/// Maior `nivel` entre os nós da árvore (0 para árvore vazia).
+fn maior_nivel(nos: &serde_json::Value) -> i64 {
+    nos.as_array().map_or(0, |lista| {
+        lista
+            .iter()
+            .map(|no| {
+                no["nivel"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .max(maior_nivel(&no["filhos"]))
+            })
+            .max()
+            .unwrap_or(0)
+    })
+}
+
 #[tokio::test]
 async fn listagem_de_fazendas_autorizadas_e_item_ausente_mostra_sem_dados() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
@@ -111,10 +127,8 @@ async fn arvore_de_subareas_tem_ate_tres_niveis_e_e_somente_leitura() {
     );
     let texto = serde_json::to_string(&corpo).unwrap();
     assert!(texto.contains("Subarea Sintetica Neta"));
-    assert!(
-        !texto.contains("Subarea Sintetica Quarta"),
-        "quarto nível não deve aparecer na árvore"
-    );
+    // O teto de 3 níveis: nenhum nó passa do nível 3 (a constraint do banco recusa o nível 4).
+    assert_eq!(maior_nivel(&corpo["arvore"]), 3, "{texto}");
 
     let escrita = requisitar(&app, Some(&cookie), "POST", "/empresa/10/fazenda/20/arvore").await;
     assert_eq!(escrita.status(), StatusCode::METHOD_NOT_ALLOWED);

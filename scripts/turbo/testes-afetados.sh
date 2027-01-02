@@ -94,6 +94,10 @@ while IFS= read -r arq; do
       continue ;;
     # Spec Rust (navegador/rust-*.spec.js) vai ao harness da pilha Rust; o runner Django recusa esse nome (rc 2).
     navegador/rust-*.spec.js) navegador_rust+=("$arq"); codigo=1; continue ;;
+    # Seed do spec rust-convites (dado sintético, semeado antes do spec pelo testes-navegador-rust.sh): mapa para o spec que o usa.
+    navegador/rust-convites-seed.sql) codigo=1; navegador_rust+=("navegador/rust-convites.spec.js"); continue ;;
+    # Seed do spec rust-empresa-nova (dado sintético da conta de plataforma), mesmo molde do rust-convites.
+    navegador/rust-empresa-nova-seed.sql) codigo=1; navegador_rust+=("navegador/rust-empresa-nova.spec.js"); continue ;;
     navegador/*.spec.js) spec+=("$arq"); codigo=1; continue ;;
     # Rust: `.rs` dentro de crates/<c>/ tem par pelo critério do pré-commit (CLI --rs-tem-par de verificar-par-teste.js):
     # #[cfg(test)] fora de comentário no próprio arquivo, ou um .rs em tests/ do crate. Um teste em tests/ já é o teste.
@@ -224,6 +228,10 @@ while IFS= read -r arq; do
       [[ "$arq" == ferramentas-rust.toml ]] && js+=("scripts/turbo/ci-rust.test.js")
       continue ;;
     crates/*/Cargo.toml)
+      codigo=1; c="${arq#crates/}"; crates+=("${c%%/*}")
+      continue ;;
+    # Dado embutido no crate pelo include_str! (lista de senhas comuns do web): o teste do próprio crate o cobre.
+    crates/*/src/*.txt)
       codigo=1; c="${arq#crates/}"; crates+=("${c%%/*}")
       continue ;;
     # tipos.sh chama tipos-rust.sh (spec 019 T1.7): o teste dele e o do Turborepo rodam quando o tipos.sh muda.

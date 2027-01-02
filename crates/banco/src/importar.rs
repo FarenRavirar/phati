@@ -60,6 +60,9 @@ struct Tabela {
     sem_destino: &'static [&'static str],
     /// Com id gerado no destino (falso: PK composta, sem linha em `importacao_origem`).
     tem_id: bool,
+    /// Coluna única do destino que já pode ter linha (ex.: `chave` de `permissao`, do catálogo da migração). Vazia: o
+    /// INSERT falha se a linha existir. Preenchida: a linha existente é reaproveitada e o id dela vai para `importacao_origem`.
+    conflito: &'static str,
 }
 
 /// Entrada padrão: id gerado no destino, chave `id`, ordem por `id`, sem coluna de origem sem destino.
@@ -78,6 +81,7 @@ const fn tabela(
         fks,
         sem_destino: &[],
         tem_id: true,
+        conflito: "",
     }
 }
 
@@ -162,6 +166,7 @@ const TABELAS: &[Tabela] = &[
     Tabela {
         chave: "codigo",
         ordem: "t.codigo",
+        conflito: "chave",
         ..tabela(
             "permissao",
             "permissao",
@@ -431,7 +436,13 @@ const CHAVE_JSONB_TEXTO: &str = "__jsonb_texto";
 
 /// `INSERT` a partir do corpo `$1`. Colunas comuns vêm do `jsonb_populate_record`; colunas `textos` (jsonb cru) são
 /// convertidas no SQL, sem passar por `serde_json::Value` (que perderia dígitos de número acima de f64).
-fn sql_inserir(destino: &str, colunas: &[String], textos: &[String], tem_id: bool) -> String {
+fn sql_inserir(
+    destino: &str,
+    colunas: &[String],
+    textos: &[String],
+    tem_id: bool,
+    conflito: &str,
+) -> String {
     let lista: Vec<&str> = colunas.iter().chain(textos).map(String::as_str).collect();
     let selecao: Vec<String> = colunas
         .iter()
@@ -442,10 +453,12 @@ fn sql_inserir(destino: &str, colunas: &[String], textos: &[String], tem_id: boo
                 .map(|t| format!("(($1::jsonb -> '{CHAVE_JSONB_TEXTO}') ->> '{t}')::jsonb")),
         )
         .collect();
-    let fim = if tem_id {
-        "RETURNING id"
-    } else {
-        "ON CONFLICT DO NOTHING"
+    let fim = match (tem_id, conflito) {
+        (true, "") => "RETURNING id".to_owned(),
+        (true, coluna) => format!(
+            "ON CONFLICT ({coluna}) DO UPDATE SET {coluna} = EXCLUDED.{coluna} RETURNING id"
+        ),
+        (false, _) => "ON CONFLICT DO NOTHING".to_owned(),
     };
     // Identificadores vêm das constantes `TABELAS` (nunca de dado); os valores vão por parâmetro.
     format!(
@@ -466,7 +479,13 @@ fn sql_e_corpo(tabela: &Tabela, destino: Map<String, Value>) -> (AssertSqlSafe<S
         .filter(|coluna| coluna.as_str() != CHAVE_JSONB_TEXTO)
         .cloned()
         .collect();
-    let sql = sql_inserir(tabela.destino, &colunas, &textos, tabela.tem_id);
+    let sql = sql_inserir(
+        tabela.destino,
+        &colunas,
+        &textos,
+        tabela.tem_id,
+        tabela.conflito,
+    );
     (AssertSqlSafe(sql), Value::Object(destino).to_string())
 }
 
@@ -515,6 +534,44 @@ fn municipio_destino(valor: Value) -> Value {
         Value::String(texto) if texto.is_empty() => Value::Null,
         outro => outro,
     }
+}
+
+/// Regra única de território no domínio: nome aparado com 1 a 200 caracteres e sem marcação HTML, nível de 1 a 3.
+/// O importador valida pela mesma regra, mas grava o nome como veio da origem: aparar aqui faria nomes distintos
+/// na origem (ex.: "Boa Vista" e "Boa Vista ") colidirem no índice único do destino e derrubar a importação.
+fn validar_territorio(tabela: &str, destino: &mut Map<String, Value>) -> Result<(), ErroBanco> {
+    if matches!(tabela, "empresa" | "fazenda" | "sub_area" | "nivel_divisao") {
+        let bruto = destino.get("nome").and_then(Value::as_str).ok_or_else(|| {
+            ErroBanco::CampoOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nome".to_owned(),
+            }
+        })?;
+        dominio::territorio::nome_de_territorio(bruto).map_err(|_| {
+            ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nome".to_owned(),
+            }
+        })?;
+    }
+    if matches!(tabela, "sub_area" | "nivel_divisao") {
+        let bruto = destino
+            .get("nivel")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| ErroBanco::CampoOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nivel".to_owned(),
+            })?;
+        let nivel = i32::try_from(bruto).map_err(|_| ErroBanco::ValorOrigemInvalido {
+            tabela: tabela.to_owned(),
+            campo: "nivel".to_owned(),
+        })?;
+        dominio::territorio::nivel_valido(nivel).map_err(|_| ErroBanco::ValorOrigemInvalido {
+            tabela: tabela.to_owned(),
+            campo: "nivel".to_owned(),
+        })?;
+    }
+    Ok(())
 }
 
 impl Importador<'_> {
@@ -689,6 +746,7 @@ impl Importador<'_> {
             };
             destino.insert(coluna.to_owned(), id.map_or(Value::Null, Value::from));
         }
+        validar_territorio(tabela.origem, &mut destino)?;
         match tabela.origem {
             "pessoa" => self.preencher_pessoa(linha, fonte_id, &mut destino)?,
             "fazenda" => {
@@ -760,6 +818,105 @@ impl Importador<'_> {
     }
 
     /// Grava uma linha. Devolve `false` quando ela já existia (só tabelas sem id: a PK segura a repetição).
+    /// Regras de catálogo sem CHECK/índice único novo nas migrações aditivas (spec 009 R4/R5): a escrita do
+    /// importador aplica a mesma função de domínio da regra.
+    async fn conferir_regras_do_catalogo(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        tabela: &Tabela,
+        linha: &Map<String, Value>,
+    ) -> Result<(), ErroBanco> {
+        match tabela.origem {
+            "catalogo_camada_esperada" => Self::conferir_camada_esperada(linha)?,
+            "catalogo_estudo" => self.conferir_nome_de_estudo(tx, linha).await?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn conferir_camada_esperada(linha: &Map<String, Value>) -> Result<(), ErroBanco> {
+        let tabela = "catalogo_camada_esperada";
+        let geometrias = linha
+            .get("geometrias")
+            .and_then(Value::as_array)
+            .and_then(|itens| {
+                itens
+                    .iter()
+                    .map(|item| item.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<String>>>()
+            })
+            .ok_or_else(|| ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "geometrias".to_owned(),
+            })?;
+        let obrigatoriedade = linha
+            .get("obrigatoriedade")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "obrigatoriedade".to_owned(),
+            })?;
+        if !dominio::catalogo::camada_esperada_valida(&geometrias, obrigatoriedade) {
+            let campo = if dominio::catalogo::geometrias_conhecidas(&geometrias) {
+                "obrigatoriedade"
+            } else {
+                "geometrias"
+            };
+            return Err(ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: campo.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Nome de estudo compara com os ativos da fazenda no destino, incluindo linhas já gravadas nesta transação;
+    /// estudo arquivado só precisa de nome não vazio.
+    async fn conferir_nome_de_estudo(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        linha: &Map<String, Value>,
+    ) -> Result<(), ErroBanco> {
+        let tabela = "catalogo_estudo";
+        let nome = Self::campo_texto(linha, tabela, "nome")?;
+        let arquivado = linha
+            .get("arquivada_em")
+            .is_some_and(|valor| !valor.is_null());
+        let ativos = if arquivado {
+            Vec::new()
+        } else {
+            let empresa_origem = linha.get("empresa_id").cloned().unwrap_or(Value::Null);
+            let empresa = self.id_de("empresa", &empresa_origem)?.ok_or_else(|| {
+                ErroBanco::CampoOrigemInvalido {
+                    tabela: tabela.to_owned(),
+                    campo: "empresa_id".to_owned(),
+                }
+            })?;
+            let fazenda_origem = linha.get("fazenda_id").cloned().unwrap_or(Value::Null);
+            let fazenda = self.id_de("fazenda", &fazenda_origem)?.ok_or_else(|| {
+                ErroBanco::CampoOrigemInvalido {
+                    tabela: tabela.to_owned(),
+                    campo: "fazenda_id".to_owned(),
+                }
+            })?;
+            sqlx::query_scalar(
+                "SELECT nome FROM app.estudo
+                  WHERE empresa_id = $1 AND fazenda_id = $2 AND arquivada_em IS NULL",
+            )
+            .bind(empresa)
+            .bind(fazenda)
+            .fetch_all(&mut **tx)
+            .await?
+        };
+        if !dominio::catalogo::nome_de_estudo_disponivel(nome, &ativos) {
+            return Err(ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nome".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     async fn inserir_linha(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -837,6 +994,17 @@ impl Importador<'_> {
         let mut importadas = 0_i64;
         let mut ja_importadas = 0_i64;
         for linha in linhas {
+            if tabela.origem == "catalogo_envio_camada"
+                && !dominio::catalogo::camada_do_envio_valida(
+                    linha.get("camada_id").and_then(Value::as_i64),
+                    linha.get("camada_esperada_id").and_then(Value::as_i64),
+                )
+            {
+                return Err(ErroBanco::ValorOrigemInvalido {
+                    tabela: tabela.origem.to_owned(),
+                    campo: "camada_id".to_owned(),
+                });
+            }
             for coluna in tabela.sem_destino {
                 if !linha.get(*coluna).is_none_or(Value::is_null) {
                     return Err(ErroBanco::ColunaSemDestino {
@@ -860,6 +1028,7 @@ impl Importador<'_> {
                 ja_importadas += 1;
                 continue;
             }
+            self.conferir_regras_do_catalogo(tx, tabela, linha).await?;
             if self
                 .inserir_linha(tx, tabela, linha, &fonte_id, jsonb)
                 .await?
@@ -1123,14 +1292,51 @@ pub async fn importar_com_plataforma(
             .collect(),
     };
     gravar_tudo(&mut imp, &mut tx, linhas).await?;
-    // A ação ver_tabela_atributos (migração 0011) não existe no Django: os cargos de Administrador e Curador de fábrica
-    // importados agora recebem a concessão pela mesma função da migração (idempotente, ON CONFLICT DO NOTHING).
-    sqlx::query("SELECT app.conceder_ver_tabela_atributos()")
-        .execute(&mut *tx)
-        .await?;
+    conferir_numeros_de_versao_do_destino(&mut tx).await?;
+    // As ações ver_tabela_atributos (0011), lancar_matricula (0026), criar_estudo e gerenciar_tipo_estudo (0029) não
+    // vêm do Django; as funções reaplicam as concessões aos cargos importados de forma idempotente.
+    conceder_permissoes_cargos_importados(&mut tx).await?;
     concluir(&mut tx, &mut imp).await?;
     tx.commit().await?;
     Ok(imp.rel)
+}
+
+/// Versão de camada não é importada (0 linhas medidas no Django), mas a transação de escrita não pode confirmar um
+/// destino com número repetido na mesma camada: a regra vive no domínio (spec 023 R6; sem índice único novo na 0027).
+async fn conferir_numeros_de_versao_do_destino(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), ErroBanco> {
+    let linhas: Vec<(i64, Option<i32>)> =
+        sqlx::query_as("SELECT camada_id, numero FROM app.versao_camada ORDER BY camada_id, id")
+            .fetch_all(&mut **tx)
+            .await?;
+    let mut usados: HashMap<i64, Vec<i32>> = HashMap::new();
+    for (camada_id, numero) in linhas {
+        let lista = usados.entry(camada_id).or_default();
+        if !dominio::catalogo::numero_de_versao_disponivel(numero, lista) {
+            return Err(ErroBanco::ValorOrigemInvalido {
+                tabela: "versao_camada".to_owned(),
+                campo: "numero".to_owned(),
+            });
+        }
+        if let Some(numero) = numero {
+            lista.push(numero);
+        }
+    }
+    Ok(())
+}
+
+/// Reaplica ações de catálogo que não vêm do Django aos cargos gravados pela importação.
+async fn conceder_permissoes_cargos_importados(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT app.conceder_ver_tabela_atributos(), app.conceder_lancar_matricula(),
+                app.conceder_criar_estudo_e_gerenciar_tipo_estudo()",
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Grava cada tabela de origem na ordem de `TABELAS` (pai antes de filho) e guarda a contagem no relatório.
@@ -1237,6 +1443,7 @@ mod tests {
             &["nome".to_owned()],
             &["valor_padrao".to_owned()],
             true,
+            "",
         );
         assert!(
             sql.contains("(($1::jsonb -> '__jsonb_texto') ->> 'valor_padrao')::jsonb"),
@@ -1247,7 +1454,7 @@ mod tests {
             "sql: {sql}"
         );
         // Sem colunas jsonb, o SQL é o mesmo de antes: nada de conversão.
-        let simples = sql_inserir("pessoa", &["nome".to_owned()], &[], false);
+        let simples = sql_inserir("pessoa", &["nome".to_owned()], &[], false, "");
         assert!(!simples.contains("__jsonb_texto"), "sql: {simples}");
         assert!(
             simples.ends_with("ON CONFLICT DO NOTHING"),

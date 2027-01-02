@@ -119,11 +119,28 @@ async fn dados_da_sub_area_trazem_nivel_e_a_arvore_dentro_dela() {
     assert_eq!(corpo["pai_id"], 100);
     assert_eq!(corpo["arquivada"], false);
     assert!(corpo.get("nome_nivel").is_some(), "{corpo}");
-    // Dentro da 101: a 102 (nível 3) e a 103 (nível 4), em árvore.
+    // Dentro da 101 (nível 2): a 102 e a 103 são irmãs de nível 3, folhas (teto de 3 níveis, D069).
     assert_eq!(corpo["arvore"][0]["id"], 102, "{corpo}");
     assert_eq!(corpo["arvore"][0]["nivel"], 3, "{corpo}");
-    assert_eq!(corpo["arvore"][0]["filhos"][0]["id"], 103, "{corpo}");
-    assert_eq!(profundidade(&corpo["arvore"]), 2, "{corpo}");
+    assert_eq!(corpo["arvore"][1]["id"], 103, "{corpo}");
+    assert_eq!(corpo["arvore"][1]["nivel"], 3, "{corpo}");
+    assert_eq!(profundidade(&corpo["arvore"]), 1, "{corpo}");
+
+    // A profundidade de 3 níveis aparece a partir da raiz 100: 100 → 101 → 102.
+    let (status, raiz) = json_de(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "/empresa/10/fazenda/20/sub-area/100/dados",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{raiz}");
+    assert_eq!(raiz["arvore"][0]["id"], 101, "{raiz}");
+    assert_eq!(raiz["arvore"][0]["filhos"][0]["id"], 102, "{raiz}");
+    assert_eq!(raiz["arvore"][0]["filhos"][0]["nivel"], 3, "{raiz}");
+    assert_eq!(profundidade(&raiz["arvore"]), 2, "{raiz}");
 
     let (status, folha) = json_de(
         requisitar(
@@ -297,6 +314,75 @@ async fn dados_da_sub_area_respondem_privados_e_variam_por_cookie() {
         "private, no-cache"
     );
     assert_eq!(resposta.headers()[header::VARY], "Cookie");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+async fn dados_com_menu(app: &Router, cookie: &str, id: i64) -> Value {
+    let (status, corpo) = json_de(
+        requisitar(
+            app,
+            Some(cookie),
+            &format!("/empresa/10/fazenda/20/sub-area/{id}/dados"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corpo}");
+    corpo
+}
+
+/// Pessoa com `criar_sub_area` só na sub-área 101 (nível 2): a página dela oferece "Cadastrar dentro desta"
+/// (Django `test_quem_so_cria_sub_area_ve_cadastrar_dentro...`, territorio_paginas.py:70). Nível 3 não oferece.
+#[tokio::test]
+async fn menu_cadastrar_dentro_vem_da_permissao_efetiva_na_sub_area_e_do_nivel() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    sqlx::raw_sql(
+        "INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (38, 'removido:38', 'hash');
+         INSERT INTO app.cargo (id, empresa_id, nome, nivel, base)
+             VALUES (46, 10, 'So cria sub-area sintetico', 2, 'tecnico');
+         INSERT INTO app.cargo_permissao (cargo_id, permissao_id)
+             SELECT 46, id FROM app.permissao WHERE chave IN ('ver', 'criar_sub_area');
+         INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id)
+             VALUES (70, 38, 10, 20, 101, 46);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 38).await;
+
+    let corpo = dados_com_menu(&app, &cookie, 101).await;
+    assert_eq!(
+        corpo["menu"]["cadastrar_dentro"], true,
+        "só cria na 101: a página dela oferece Cadastrar dentro desta: {corpo}"
+    );
+    let folha = dados_com_menu(&app, &cookie, 102).await;
+    assert_eq!(
+        folha["menu"]["cadastrar_dentro"], false,
+        "nível 3 não tem filha (NIVEL_MAXIMO): {folha}"
+    );
+    let so_ver = common::sessao_para(&pool, 30).await;
+    let vista = dados_com_menu(&app, &so_ver, 101).await;
+    assert_eq!(
+        vista["menu"]["cadastrar_dentro"], false,
+        "sem criar_sub_area não oferece: {vista}"
+    );
+
+    // Sub-área arquivada (ou ancestral): permissão efetiva nega a escrita, então não oferece.
+    sqlx::query(
+        "UPDATE app.sub_area SET arquivada_em = now(), arquivada_por_id = 30, arquivamento = gen_random_uuid()
+         WHERE id = 101",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let arquivada = dados_com_menu(&app, &cookie, 101).await;
+    assert_eq!(
+        arquivada["menu"]["cadastrar_dentro"], false,
+        "escopo arquivado não oferece escrita: {arquivada}"
+    );
 
     common::limpar(&base, &nome).await;
     pool.close().await;

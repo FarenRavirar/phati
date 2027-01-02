@@ -1,0 +1,12 @@
+[mcp_servers.context7]
+command = "node"
+args = ["__PHATI_RAIZ__/.claude/mcp/servidor-mcp.js", "context7"]
+
+[mcp_servers.phati-executor]
+command = "node"
+args = ["__PHATI_RAIZ__/scripts/phati-executor-mcp.js"]
+
+[mcp_servers.magic]
+command = "node"
+args = ["__PHATI_RAIZ__/.claude/mcp/servidor-mcp.js", "magic"]
+enabled = false

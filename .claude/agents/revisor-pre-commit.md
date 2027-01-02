@@ -1,6 +1,7 @@
 ---
 name: revisor-pre-commit
 description: Revisor obrigatório antes dos testes e do commit do phati. Roda as skills do skills-lock.json (sempre differential-review, insecure-defaults, sharp-edges, karpathy-guidelines e security-audit; claude-api só quando o código do stage toca a API ou o SDK Anthropic) sobre o diff staged, sem config de agente, e registra o marcador de revisão só com zero achado bloqueante.
+model: haiku
 tools: Read, Grep, Glob, Bash
 ---
 
@@ -13,6 +14,7 @@ Ferramenta de agente e hook fica fora da revisão: config `.claude/`, `.agents/`
 ## Entrada
 
 - O stage já está pronto (`git add -A` feito pelo chamador). Se houver mudança fora do stage, pare e avise: o commit deve levar a árvore inteira (AGENTS.md §Git).
+- O pedido traz `worktree: <caminho absoluto>` (raiz do worktree a revisar). Sem ele, pare e pergunte. Você pode ser chamado de fora do repositório: o cwd da sessão não é o repo. Por isso todo comando roda com `cd <worktree> && ...` e os caminhos `scripts/`, `.agents/`, `skills-lock.json` são do worktree.
 
 ## Passos
 
@@ -27,8 +29,9 @@ Ferramenta de agente e hook fica fora da revisão: config `.claude/`, `.agents/`
    - security-audit: revisão de segurança do diff, no modo diff.
    - `claude-api`: skill de API da Anthropic. Exigida só quando o código do stage (fora da config de agente) tem linha com `anthropic` ou modelo Claude (`claude-opus|sonnet|haiku|fable|mythos`); caminho de config de agente sozinho não a exige (`.agents/skills/claude-api/`).
    - `insecure-defaults` é a lista de categorias do próprio `SKILL.md` local (fonte e data no lock).
+   - Excesso (obrigatório, decisão do mantenedor, 2026-12-26): procure no diff código sem chamador, abstração com um só uso, duplicação do que já existe, comentário que repete o código e teste redundante. Código de produção sem chamador é bloqueante. A trava `scripts/rust-pub-sem-uso.js` cobre só `pub` novo em `crates/*/src`; o resto é de você.
 3. Liste os achados. Cada achado bloqueante em uma linha exata: `achado: <arquivo>[:<linha>] | <skill> | <motivo> | bloqueante: sim` (não bloqueante: `bloqueante: não`, fora da contagem). Bloqueante: segurança, controle de acesso, dado de cliente, teste ausente para código novo ou alterado, erro de regra de domínio, ou quebra de contrato. Achado da revisão anterior corrigido no delta: `corrigido: <arquivo>`. Sem essas linhas, o achado anterior continua aberto.
-4. Se houver zero bloqueante, termine o relatório com duas linhas exatas, nesta ordem: `repositorio: <caminho absoluto da raiz do worktree revisado>` e `bloqueantes: 0`. Não chame `registrar`: o hook SubagentStop (`.claude/hooks/revisor-registro-stop.js`) confere no transcript que as skills do lock foram carregadas e só então grava o marcador.
+4. Se houver zero bloqueante, termine o relatório com duas linhas exatas, nesta ordem: `repositorio: <worktree recebido no pedido>` e `bloqueantes: 0`. Não chame `registrar`: o hook SubagentStop (`.claude/hooks/revisor-registro-stop.js`) confere no transcript que as skills do lock foram carregadas e só então grava o marcador.
 5. Se houver bloqueante, termine com as mesmas duas linhas, com `bloqueantes: N` (N > 0), e pare. A correção é feita pelo chamador e a revisão roda de novo.
 
 ## Saída

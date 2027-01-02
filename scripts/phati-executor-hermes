@@ -78,6 +78,7 @@ resultado() {
 }
 
 fallback_codex() {
+  return 1
   local motivo_original="$1" fallback_prompt codigo_fallback fallback_saida status_fallback motivo_fallback restante_fallback
   [[ "${PERFIL:-}" == luna && "$FALLBACK_FEITO" -eq 0 ]] || return 1
   (( TRAVA_ADQUIRIDA == 1 )) || return 1
@@ -120,6 +121,20 @@ fallback_codex() {
     if (( codigo_fallback == 0 )); then MOTIVO=''; else MOTIVO="${motivo_fallback:-erro_execucao}"; fi
   fi
   return 0
+}
+
+delegar_luna_opencode() {
+  [[ "$PERFIL" == luna ]] || return 1
+  local wrapper="${PHATI_LUNA_WRAPPER:-phati-executor-deepseek}"
+  if ! command -v "$wrapper" >/dev/null 2>&1; then
+    wrapper="$REPO_PHATI/scripts/phati-executor-deepseek"
+  fi
+  [[ -x "$wrapper" ]] || falhar 3 indisponivel luna_wrapper_ausente
+  local -a args=(--luna)
+  local aprovado
+  for aprovado in "${APROVADOS[@]}"; do args+=(--aprovado "$aprovado"); done
+  args+=("$diretorio" "$prompt")
+  exec env -u PHATI_EXECUTOR_ATIVO "$wrapper" "${args[@]}"
 }
 
 falhar() {
@@ -290,6 +305,7 @@ fi
 
 alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
 [[ -d "$alvo" ]] || falhar 2 entrada_invalida diretorio_invalido
+if delegar_luna_opencode; then resultado; fi
 # O pico vale para o DeepSeek, seja pelo wrapper Hermes ou pelo fallback direto; Luna não
 # tem janela de pico. A checagem roda antes da trava para não ocupar o diretório.
 if [[ "$PERFIL" == deepseek ]]; then

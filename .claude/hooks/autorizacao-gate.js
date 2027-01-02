@@ -33,6 +33,11 @@
 // push proibido (dev, main, --delete, :ref, +ref, e push sem destino com a branch atual dev/main), regra
 // `push-proibido`; o force segue em `push-force`. O merge
 // tambem fica no `permissions.ask` de .claude/settings.json (segunda camada).
+// Decisao (cartao, 2027-01-01): push de branch de trabalho nao pede clique; o commit autorizado cobre o push
+// (AGENTS.md §Decisao, pausa e duvida, regra de commit). `gh pr comment` segue pedindo clique (`comentario-pr-sem-autorizacao`).
+// Na sessão principal, as regras de APROVAVEIS não usam `ask` (o clique nativo não aparece no Orca): negam e mandam
+// perguntar por AskUserQuestion, e o aprovacao-clique.js libera uma vez o comando exato que o mantenedor aprovar.
+// No executor e nos adaptadores o `ask` segue igual (o adaptador nega sem PHATI_APROVADOS).
 // Decisao do mantenedor (2026-12-06): o repo phati-specs (../phati-specs, por realpath) recebe docs direto em main.
 // Nele, so o destino main e isento de `push-proibido`; dev, --all/--branches/--mirror, --delete, `:ref`, `+ref`
 // e push sem destino em dev/main seguem negados, e --force segue em `push-force`. Alvo indeterminado nao isenta.
@@ -46,8 +51,10 @@
 
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
+const { pedirAprovacao } = require(path.join(__dirname, 'aprovacao-clique.js'));
 const { percorrer, desmontarGit } = require(path.join(__dirname, 'shell-analise.js'));
 // Alvo do comando (cd, git -C, --git-dir) e leitura da branch: os mesmos do branch-gate, sem copia.
 const { coletar, git: gitNoAlvo } = require(path.join(__dirname, 'branch-gate.js'));
@@ -110,6 +117,9 @@ function canonico(texto) {
 // Branches protegidas pelo AGENTS.md §Git: nada se empurra direto para elas.
 const BRANCHES_PROTEGIDAS = new Set(['dev', 'main']);
 
+// Opção curta de push que força (-f) ou apaga (-d), sozinha ou agrupada (-fu, -ud): o git lê o grupo inteiro.
+const CURTA_PROIBIDA = /^-[a-zA-Z]*[df]/;
+
 // Lê os argumentos de cada `git push` do texto canônico (um trecho por comando simples).
 // Nega: --all/--branches/--mirror (alcançam dev/main), --delete/-d, refspec `:ref` (delete), refspec `+ref`
 // (force) e destino dev/main, inclusive `HEAD:main` e `refs/heads/dev`. Argumento que não é refspec (remote, -u) passa.
@@ -121,7 +131,7 @@ function pushProibido(alvo) {
     return t.slice(i + 2).some((arg) => {
       // `--all`/`--branches` empurram toda ref/head e `--mirror`, todo o repositório: alcançam dev/main.
       if (arg === '--all' || arg === '--branches' || arg === '--mirror') return true;
-      if (arg === '--delete' || arg === '-d' || arg.startsWith(':') || arg.startsWith('+')) return true;
+      if (arg === '--delete' || CURTA_PROIBIDA.test(arg) || arg.startsWith(':') || arg.startsWith('+')) return true;
       const destino = arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg;
       return BRANCHES_PROTEGIDAS.has(destino.replace(/^refs\/heads\//, ''));
     });
@@ -140,26 +150,38 @@ function ehSpecs(alvo) {
   }
 }
 
+// Refspec configurado (remote.<r>.push) ou push.default=matching: o push sem destino pode alcançar dev e main
+// mesmo com a branch atual de trabalho. Sem o destino resolvido, o hook não o libera.
+function refspecImplicito(alvo) {
+  const refs = gitNoAlvo(alvo, ['config', '--get-regexp', '^remote\\..+\\.push$']);
+  if (refs.status === 0 && refs.out !== '') return true;
+  const padrao = gitNoAlvo(alvo, ['config', '--get', 'push.default']);
+  return padrao.status === 0 && padrao.out === 'matching';
+}
+
 // Um `git push` (achado do coletar, um por comando simples): nega se houver argumento proibido, ou se for push
-// sem destino com a branch atual protegida. Alvo phati-specs: só o destino main é isento.
-// Push sem destino empurra a branch atual; alvo indeterminado ou HEAD destacado: falha aberta.
+// sem destino que alcance dev ou main: a branch atual, o upstream configurado (branch.<nome>.merge) ou refspec
+// configurado. Alvo phati-specs: só o destino main é isento. Alvo indeterminado nega; HEAD destacado: falha aberta.
 function violaPush(alvo) {
   const isenta = ehSpecs(alvo) ? 'main' : null;
   const protegida = (nome) => BRANCHES_PROTEGIDAS.has(nome) && nome !== isenta;
   const args = alvo.resto.map((p) => p.v);
   const argProibido = args.some((arg) => {
-    if (['--all', '--branches', '--mirror', '--delete', '-d'].includes(arg)) return true;
+    if (['--all', '--branches', '--mirror', '--delete'].includes(arg) || CURTA_PROIBIDA.test(arg)) return true;
     if (arg.startsWith(':') || arg.startsWith('+')) return true;
     const destino = arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg;
     return protegida(destino.replace(/^refs\/heads\//, ''));
   });
   if (argProibido) return true;
-  if (alvo.indeterminado || !alvo.dir) return false;
   const posicionais = args.filter((v) => !v.startsWith('-'));
   const implicito = posicionais.length <= 1 || (posicionais.length === 2 && posicionais[1] === 'HEAD');
   if (!implicito) return false;
+  if (alvo.indeterminado || !alvo.dir) return true;
   const ramo = gitNoAlvo(alvo, ['symbolic-ref', '--short', '-q', 'HEAD']);
-  return ramo.status === 0 && protegida(ramo.out);
+  if (ramo.status !== 0) return false;
+  if (protegida(ramo.out) || refspecImplicito(alvo)) return true;
+  const merge = gitNoAlvo(alvo, ['config', '--get', `branch.${ramo.out}.merge`]);
+  return merge.status === 0 && protegida(merge.out.replace(/^refs\/heads\//, ''));
 }
 
 // Regra `push-proibido` por comando simples: os achados do coletar (alvo de cada git push) e, como antes,
@@ -170,9 +192,12 @@ function pushProibidoNoAlvo(command, cwd) {
   if (achados.some((alvo) => !alvo.profundidade && violaPush(alvo))) return true;
   let dado = false;
   percorrer(command, [raiz], (cmd) => {
-    if (cmd.profundidade || !cmd.dado) return;
-    const trecho = [cmd.nome, ...cmd.palavras.filter((p) => !p.citado).map((p) => p.v)].join(' ');
-    if (pushProibido(trecho)) dado = true;
+    if (cmd.profundidade) return;
+    // xargs executa o texto que recebe: o argumento é o comando (`xargs git push origin dev`), não dado.
+    const executa = path.basename(cmd.nome) === 'xargs';
+    if (!cmd.dado && !executa) return;
+    const palavras = executa ? cmd.palavras.map((p) => p.v) : cmd.palavras.filter((p) => !p.citado).map((p) => p.v);
+    if (pushProibido([cmd.nome, ...palavras].join(' '))) dado = true;
   });
   return dado;
 }
@@ -202,7 +227,7 @@ const REGRAS = [
   {
     nome: 'push-force',
     decisao: 'deny',
-    test: /\bgit\s+push\b[^;&|]*(?:--force(?!-with-lease)|--force-with-lease|\s-f\b)/,
+    test: /\bgit\s+push\b[^;&|]*(?:--force(?!-with-lease)|--force-with-lease|\s-[a-zA-Z]*f[a-zA-Z]*\b)/,
     porque: 'AGENTS.md: push que reescreve historico de branch em review exige aprovacao nominal do mantenedor, nunca por inercia.',
   },
   {
@@ -230,8 +255,23 @@ const REGRAS = [
     nome: 'merge-sem-autorizacao',
     decisao: 'ask',
     // `(?![\w-])` deixa passar `git merge-base`; `git log --merges` e `gh pr view` não casam.
-    test: /\bgit\s+merge(?![\w-])|\bgh\s+pr\s+merge(?![\w-])/,
+    test: /\bgit\s+merge(?![\w-])|\bgh\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*pr\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*merge(?![\w-])|\borigin\s+pr\s+merge(?![\w-])|\brtk\s+origin\s+pr\s+merge(?![\w-])|\b(?:bash|sh)\s+-[lc]+\s+['\"]?origin\s+pr\s+merge(?![\w-])|\b(?:bash|sh)\s+-[lc]+\s+['\"]?gh\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*pr\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*merge(?![\w-])/,
     porque: 'AGENTS.md §Decisao, pausa e duvida: merge (git merge, gh pr merge) exige autorizacao nominal do mantenedor, por acao. "pode seguir"/"corrija" NAO autorizam merge.',
+  },
+  {
+    // Comentário em PR vai para o GitHub com o nome do mantenedor. Mesma forma de `gh pr merge` (-R/--repo, com ou sem `=`).
+    nome: 'comentario-pr-sem-autorizacao',
+    decisao: 'ask',
+    test: /\bgh\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*pr\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*comment(?![\w-])/,
+    porque: 'AGENTS.md §Decisao, pausa e duvida: `gh pr comment` publica texto em PR e pede clique do mantenedor a cada chamada.',
+  },
+  {
+    // Apagar branch local à força (`branch -D`, `--delete --force`, `-d -f`) perde commit que não foi integrado.
+    // `git branch -d` (só branch já integrada), listar, criar e renomear não casam.
+    nome: 'branch-forca-sem-confirmacao',
+    decisao: 'ask',
+    test: /\bgit\s+(?:-C\s+\S+\s+)?branch\b[^;&|]*(?:(?:^|\s)-[a-zA-Z]*D(?=\s|$)|--delete\b[^;&|]*--force\b|--force\b[^;&|]*--delete\b|(?:^|\s)-d\b[^;&|]*(?:^|\s)-f\b|(?:^|\s)-f\b[^;&|]*(?:^|\s)-d\b)/,
+    porque: 'Apagar branch local à força (git branch -D, --delete --force, -d -f) pode perder commits que não foram integrados. Confirme na tela se a branch pode ir. `git branch -d` (só branch já integrada) não pede.',
   },
   {
     nome: 'pacote-novo',
@@ -240,6 +280,18 @@ const REGRAS = [
     porque: 'AGENTS.md §Decisao, pausa e duvida: pacote apt novo exige PERGUNTAR antes — qual pacote, por que e necessario, alternativa ja existente no repo, e impacto. So instala depois da resposta.',
   },
 ];
+
+// Regras de `ask` que a sessão principal troca por pedido de aprovação (aprovacao-clique.js).
+const APROVAVEIS = new Set(['commit-sem-autorizacao', 'merge-sem-autorizacao', 'comentario-pr-sem-autorizacao']);
+
+// Sessão principal = não é executor (PHATI_EXECUTOR_ATIVO) nem adaptador (PHATI_EXECUTOR_ADAPTADOR) nem hook do adaptador
+// (PHATI_SEM_CARTAO, que o adaptador põe em todo hook que roda). Não usa CLAUDECODE:
+// nem a doc nem o código deste repo garantem essa variável nos hooks. Sem garantia, falha fechado: o pedido de
+// aprovação (deny) vale para quem não provou ser executor ou adaptador. A marca vem do ambiente do processo do hook,
+// que o comando do agente não alcança: `PHATI_SEM_CARTAO=1 git push` no texto não muda o ambiente.
+function sessaoPrincipal(ambiente) {
+  return ambiente.PHATI_EXECUTOR_ATIVO !== '1' && ambiente.PHATI_EXECUTOR_ADAPTADOR !== '1' && ambiente.PHATI_SEM_CARTAO !== '1';
+}
 
 // Tira a regra que o ambiente desligou. Regra sem `desligavel` é sempre ativa.
 function regrasAtivas(ambiente) {
@@ -288,6 +340,18 @@ lerPayload((raw) => {
     // Só o commit mostra branch e último commit: é a ação em que o mantenedor precisa
     // conferir a branch antes de aprovar. O `ask` do commit segue mesmo sem leitura.
     const aviso = regra.nome === 'commit-sem-autorizacao' ? avisoCommit(contextoRepo(payload?.cwd)) : '';
+    if (APROVAVEIS.has(regra.nome) && sessaoPrincipal(process.env)) {
+      const barrado = pedirAprovacao(payload, command, process.env.HOME || os.homedir());
+      if (!barrado) process.exit(0);
+      console.log(JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: `[autorizacao-gate/${regra.nome}] ${regra.porque}${aviso}\n\n${barrado.motivo}`,
+        },
+      }));
+      process.exit(0);
+    }
     emitir(regra.nome, regra.decisao, regra.porque, aviso);
     process.exit(0);
   }

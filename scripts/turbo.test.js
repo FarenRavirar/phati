@@ -95,7 +95,7 @@ test('tarefas de node e flock têm cache e o node cobre os arquivos que os teste
     assert.equal(turbo.tasks[nome].cache, true, `${nome} sem cache`);
   }
   const inputs = [].concat(turbo.tasks['testes:node'].inputs);
-  for (const esperado of ['$TURBO_DEFAULT$', '$TURBO_ROOT$/servidor/**', '$TURBO_ROOT$/.github/**', '$TURBO_ROOT$/.claude/**', '$TURBO_ROOT$/playwright.config.js', '$TURBO_ROOT$/playwright.config.test.js', '$TURBO_ROOT$/turbo.json', '$TURBO_ROOT$/package.json', '$TURBO_ROOT$/.gitignore']) {
+  for (const esperado of ['$TURBO_DEFAULT$', '$TURBO_ROOT$/servidor/**', '$TURBO_ROOT$/.github/**', '$TURBO_ROOT$/.claude/**', '$TURBO_ROOT$/harness/**', '$TURBO_ROOT$/.opencode/**', '$TURBO_ROOT$/playwright.config.js', '$TURBO_ROOT$/playwright.config.test.js', '$TURBO_ROOT$/turbo.json', '$TURBO_ROOT$/package.json', '$TURBO_ROOT$/.gitignore']) {
     assert.ok(inputs.includes(esperado), `testes:node sem ${esperado}`);
   }
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/navegador/dados.json'), 'testes:node sem exclusão de dados.json');
@@ -105,6 +105,11 @@ test('tarefas de node e flock têm cache e o node cobre os arquivos que os teste
   assert.ok(inputs.includes('$TURBO_ROOT$/ferramentas-rust.toml'), 'testes:node sem ferramentas-rust.toml (ci-rust.test.js lê o arquivo)');
   assert.ok(inputs.includes('$TURBO_ROOT$/.agents/**'), 'testes:node sem .agents (testes de skills leem os arquivos)');
   assert.ok(inputs.includes('$TURBO_ROOT$/skills-lock.json'), 'testes:node sem skills-lock.json (testes de skills leem o lock)');
+  // ci-rust.test.js confere a pinagem de Cargo.toml (raiz e crates/*) e o checksum do Cargo.lock: mudar esses arquivos tem de
+  // invalidar o cache do node, senão a pinagem deixa de rodar sem aviso.
+  for (const esperado of ['$TURBO_ROOT$/Cargo.toml', '$TURBO_ROOT$/Cargo.lock', '$TURBO_ROOT$/crates/**']) {
+    assert.ok(inputs.includes(esperado), `testes:node sem ${esperado} (pinagem de dependências do ci-rust.test.js)`);
+  }
 });
 
 // Regressão: o acerto de cache de testes:navegador repetia o log sem gerar navegador/dados.json, e o passo de listas quebrava (ENOENT).
@@ -177,6 +182,10 @@ function criarFixture() {
   fs.writeFileSync(path.join(pasta, 'servidor', 'projeto', 'static', 'projeto', 'a.test.js'), '// teste node\n');
   fs.writeFileSync(path.join(pasta, 'navegador', 'a.spec.js'), '// spec\n');
   fs.writeFileSync(path.join(pasta, 'scripts', 'a.test.js'), '// teste node\n');
+  fs.mkdirSync(path.join(pasta, 'harness'), { recursive: true });
+  fs.writeFileSync(path.join(pasta, 'harness', 'a.js'), '// plugin\n');
+  fs.mkdirSync(path.join(pasta, '.opencode'), { recursive: true });
+  fs.writeFileSync(path.join(pasta, '.opencode', 'a.js'), '// plugin\n');
   fs.writeFileSync(path.join(pasta, '.githooks', 'a.test.js'), '// teste node\n');
   fs.writeFileSync(path.join(pasta, '.claude', 'hooks', 'a.test.js'), '// teste node\n');
 
@@ -305,6 +314,20 @@ test('mutação: playwright.config.test.js invalida testes:node do navegador e n
     assert.notEqual(depois['@phati/navegador#testes:node'], antes['@phati/navegador#testes:node'], 'playwright.config.test.js não invalidou testes:node');
     assert.equal(depois[PYTEST], antes[PYTEST], 'playwright.config.test.js invalidou pytest');
     assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'playwright.config.test.js invalidou Playwright');
+  }));
+
+test('mutação: harness/ invalida testes:node e não invalida pytest nem Playwright', () =>
+  comMutacao(path.join('harness', 'a.js'), (antes, depois) => {
+    assert.notEqual(depois['@phati/scripts#testes:node'], antes['@phati/scripts#testes:node'], 'harness/ não invalidou testes:node');
+    assert.equal(depois[PYTEST], antes[PYTEST], 'harness/ invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'harness/ invalidou Playwright');
+  }));
+
+test('mutação: .opencode/ invalida testes:node e não invalida pytest nem Playwright', () =>
+  comMutacao(path.join('.opencode', 'a.js'), (antes, depois) => {
+    assert.notEqual(depois['@phati/scripts#testes:node'], antes['@phati/scripts#testes:node'], '.opencode/ não invalidou testes:node');
+    assert.equal(depois[PYTEST], antes[PYTEST], '.opencode/ invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], '.opencode/ invalidou Playwright');
   }));
 
 // ---- Regressão: falha depois do `docker run` ainda registra o nome, e a limpeza derruba o contêiner. ----
@@ -1179,6 +1202,39 @@ test('afetados: código sem par recusa (exit 2) e manda ao CI, sem passar com ze
     assert.equal(r.status, 2);
     assert.match(r.stderr, /sem par ou mapa para: servidor\/app\/novo\.py/);
     assert.match(r.stderr, /CI da PR/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: seed do spec rust-convites vai ao harness Rust pelo spec que o usa', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/rust-convites-seed.sql': '-- novo\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^navegador rust: navegador\/rust-convites\.spec\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: seed do spec rust-empresa-nova vai ao harness Rust pelo spec que o usa', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/rust-empresa-nova-seed.sql': '-- novo\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^navegador rust: navegador\/rust-empresa-nova\.spec\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: sql desconhecido em navegador/ continua recusado (sem mapa, sem afrouxar)', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/outro-seed.sql': '-- novo\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /sem par ou mapa para: navegador\/outro-seed\.sql/);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
@@ -2153,6 +2209,20 @@ test('afetados rust: migração SQL do banco escolhe só o pacote banco, sem tip
   }
 });
 
+test('afetados rust: lista de dado embutida (src/*.txt, include_str!) escolhe o crate dono, sem recusa', () => {
+  const pasta = repoAfetados(BASE_BANCO, { 'crates/web/src/senhas_comuns.txt': 'senha\n' });
+  const ambiente = ambienteRust(METADATA_BANCO);
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: web$/m);
+    assert.doesNotMatch(r.stderr, /sem par ou mapa/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
 test('afetados rust: seed SQL e pgbouncer.ini escolhem o pacote banco', () => {
   for (const arquivo of ['crates/banco/seed/sintetico.sql', 'infra/rust/pgbouncer.ini']) {
     const pasta = repoAfetados(BASE_BANCO, { [arquivo]: 'mudou\n' });
@@ -2229,7 +2299,7 @@ test('afetados rust execução: crate sem alvo de lib (só bin) roda nextest e n
 const SCRIPT_NOVEGADOR_RUST = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador-rust.sh');
 const SCRIPT_NOVEGADOR = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh');
 
-function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false, falhaCompilacao = false, montagemHost = false } = {}) {
+function ambienteNavegadorRust({ reusa = false, falhaUp = false, bancoTcpIndisponivel = false, manter = false, falhaCompilacao = false, montagemHost = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-nav-'));
   const bin = path.join(tmp, 'bin');
   fs.mkdirSync(bin);
@@ -2247,7 +2317,7 @@ function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false,
     // Pilha reusada: o app mostra a montagem do target e a imagem (o runner confere antes de compilar).
     `if [ "$1" = inspect ]; then case "$*" in *Mounts*) printf '${montagemHost ? 'bind:/home/ubuntu/phati-dev/target' : 'volume:phati020-rust-target'}\\n';; *Config.Image*) printf '%s\\n' "$FAKE_IMAGEM";; *) printf 'true\\n';; esac; exit 0; fi`,
     `if [ "$1" = run ]; then ${falhaCompilacao ? 'exit 101' : 'exit 0'}; fi`,
-    `if [[ " $* " == *" up -d "* ]]; then ${falhaUp ? 'exit 1' : 'touch "$FAKE_SAUDE_OK"'}; fi`,
+    `if [[ " $* " == *" up -d "* ]]; then ${bancoTcpIndisponivel ? 'printf \"banco unhealthy: pg_isready TCP indisponivel\\n\" >&2; exit 1' : falhaUp ? 'exit 1' : 'touch \"$FAKE_SAUDE_OK\"'}; fi`,
     'exit 0',
   ].join('\n'));
   escrever('npx', 'printf \'npx %s url=%s alvo=%s\\n\' "$*" "${PHATI_URL_NAVEGADOR:-}" "${PHATI_ALVO_RUST:-}" >>"$FAKE_LOG"');
@@ -2316,6 +2386,24 @@ test('runner Rust de navegador: criação prepara banco/web, sobe a pilha, popul
   }
 });
 
+test('runner Rust de navegador: delega a prontidão TCP ao healthcheck do banco no compose', () => {
+  const ambiente = ambienteNavegadorRust();
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.some((l) => l.endsWith(' up -d --build')), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes('pg_isready -h 127.0.0.1')), `runner repete o healthcheck TCP: ${linhas.join(' | ')}`);
+    const compose = fs.readFileSync(path.join(RAIZ, 'infra', 'rust', 'compose.dev.yaml'), 'utf8');
+    assert.match(compose, /healthcheck:[\s\S]*?pg_isready -h 127\.0\.0\.1/);
+    const dependenciaMigracao = /\n  migracao:\n(?:    .*\n)*?    depends_on:\n      banco: \{condition: service_healthy\}/;
+    assert.match(compose, dependenciaMigracao);
+    assert.doesNotMatch(compose.replace('banco: {condition: service_healthy}', 'banco: {condition: service_started}'), dependenciaMigracao);
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
 test('runner Rust de navegador: falha de compilação na imagem trixie para antes de subir a pilha', () => {
   const ambiente = ambienteNavegadorRust({ falhaCompilacao: true });
   try {
@@ -2357,6 +2445,21 @@ test('runner Rust de navegador: pilha reusada com target do host (transição ho
     assert.ok(!linhas.some((l) => l.startsWith('docker run ')), `compilou com pilha incompatível: ${linhas.join(' | ')}`);
     assert.ok(!linhas.some((l) => l.includes(' down ')), `derrubou a pilha reusada: ${linhas.join(' | ')}`);
     assert.ok(!linhas.some((l) => l.startsWith('npx ')), 'rodou navegador com pilha incompatível');
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: banco sem prontidão TCP interrompe o up antes do seed e do Playwright', () => {
+  const ambiente = ambienteNavegadorRust({ bancoTcpIndisponivel: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.notEqual(r.status, 0, 'banco sem prontidão TCP deve reprovar o runner');
+    assert.match(r.stderr, /banco unhealthy: pg_isready TCP indisponivel/);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.some((l) => l.includes(' up -d --build')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.includes(' down ')), `trap não limpou após falha TCP: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.includes(' exec ')), `executou seed com banco indisponível: ${linhas.join(' | ')}`);
   } finally {
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
   }

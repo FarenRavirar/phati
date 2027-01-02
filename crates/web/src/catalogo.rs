@@ -179,9 +179,9 @@ async fn fazenda_autorizada(
 ) -> Result<Option<FazendaBasica>, Falha> {
     // Fazenda visível pela fazenda inteira ou por uma sub-área concedida (Django `fazendas_das_sub_areas`). O dado da
     // fazenda inteira (raster) tem checagem própria em raster.rs, e a feição e a camada saem filtradas pela RLS.
-    let permitido =
-        banco::pode_ver_fazenda_na_transacao(tx, pessoa, empresa_id, fazenda_id).await?;
-    if !permitido {
+    let alcance =
+        banco::alcance_da_fazenda_na_transacao(tx, pessoa, empresa_id, fazenda_id).await?;
+    if !alcance.visivel {
         return Ok(None);
     }
     let linha: Option<LinhaFazendaAutorizada> = sqlx::query_as(
@@ -212,8 +212,7 @@ async fn fazenda_autorizada(
         return Ok(None);
     };
     // Área, fonte e data só com `ver` na fazenda inteira (Django `areas_das_fazendas`): quem vê só a sub-área recebe "Sem dados".
-    let fazenda_inteira =
-        banco::pode_na_transacao(tx, pessoa, empresa_id, fazenda_id, true).await?;
+    let fazenda_inteira = alcance.inteira;
     // A data de atualização cruza versões de todas as sub-áreas: quem só alcança uma sub-área não a recebe (sem vazar a versão alheia).
     let (area_ha, area_fonte, area_data, atualizado) = if fazenda_inteira {
         (area_ha, area_fonte, area_data, atualizado)
@@ -316,22 +315,66 @@ pub async fn listar_fazendas(
     }
 }
 
+/// Ações de cadastro da fazenda, com a mesma decisão de `app.autorizado` no alvo fazenda (spec 022).
+#[derive(Serialize, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MenuDaFazenda {
+    renomear_fazenda: bool,
+    nova_sub_area: bool,
+    lancar_matricula: bool,
+    tornar_revisao_vigente: bool,
+    camadas_pendentes: bool,
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub(crate) struct FazendaDoEscopo {
     id: i64,
     nome: String,
     municipio: Option<String>,
+    menu: MenuDaFazenda,
+}
+
+/// Itens de menu que a pessoa vê nesta empresa (spec 021, aditivo). `pessoas` vem de `app.alcance_pessoas`, a mesma
+/// checagem da lista de pessoas (qualquer ação de pessoas em qualquer escopo). `cargos` e `categorias` vêm de
+/// `app.autorizado_empresa_inteira` (0021): só concessão da empresa inteira; concessão de fazenda esconde o item.
+/// As ações de cadastro (022) vêm de `app.autorizado` no alvo: empresa inteira para nova fazenda, editar e cartório.
+#[derive(Serialize, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MenuDaEmpresa {
+    pessoas: bool,
+    cargos: bool,
+    categorias: bool,
+    nova_fazenda: bool,
+    editar_empresa: bool,
+    novo_cartorio: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
 pub(crate) struct EmpresaDoEscopo {
     id: i64,
     nome: String,
+    menu: MenuDaEmpresa,
     fazendas: Vec<FazendaDoEscopo>,
 }
 
-// Linha de empresa com a fazenda ao lado (LEFT JOIN): fazenda `None` é empresa sem fazenda visível.
-type LinhaEscopo = (i64, String, Option<i64>, Option<String>, Option<String>);
+// Linha de empresa com a fazenda ao lado (LEFT JOIN) e as flags de menu da empresa: fazenda `None` é empresa sem
+// fazenda visível.
+type LinhaEscopo = (
+    i64,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+);
 
 /// Seletor de escopo (R11, P4): empresas e fazendas que a pessoa enxerga, pela RLS de `app.empresa` e `app.fazenda`.
 /// A busca do seletor filtra no navegador sobre esta lista já permitida; o servidor não recebe busca.
@@ -350,7 +393,17 @@ pub async fn escopo(State(estado): State<EstadoWeb>, session: Session, uri: Uri)
 async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha> {
     let mut tx = abrir_transacao(estado, pessoa).await?;
     let linhas: Vec<LinhaEscopo> = sqlx::query_as(
-        "SELECT e.id, e.nome, f.id, f.nome, f.municipio
+        "SELECT e.id, e.nome, f.id, f.nome, f.municipio, app.alcance_pessoas(e.id),
+                app.autorizado_empresa_inteira(e.id, 'gerenciar_cargo'),
+                app.autorizado_empresa_inteira(e.id, 'gerenciar_categoria_dado'),
+                app.autorizado(e.id, NULL, NULL, 'criar_fazenda'),
+                app.autorizado(e.id, NULL, NULL, 'renomear'),
+                app.autorizado(e.id, NULL, NULL, 'lancar_matricula'),
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'renomear') ELSE false END,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'criar_sub_area') ELSE false END,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'lancar_matricula') ELSE false END,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'tornar_revisao_vigente') ELSE false END,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'publicar_camada') ELSE false END
          FROM app.empresa e
          LEFT JOIN app.fazenda f ON f.empresa_id = e.id AND f.arquivada_em IS NULL
          WHERE e.arquivada_em IS NULL
@@ -367,11 +420,37 @@ async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha>
 // Linhas ordenadas por empresa: empresas iguais ficam seguidas, então um passe basta.
 fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
     let mut empresas: Vec<EmpresaDoEscopo> = Vec::new();
-    for (empresa_id, empresa_nome, fazenda_id, fazenda_nome, municipio) in linhas {
+    for (
+        empresa_id,
+        empresa_nome,
+        fazenda_id,
+        fazenda_nome,
+        municipio,
+        pessoas,
+        cargos,
+        categorias,
+        nova_fazenda,
+        editar_empresa,
+        novo_cartorio,
+        renomear_fazenda,
+        nova_sub_area,
+        lancar_matricula,
+        tornar_revisao_vigente,
+        camadas_pendentes,
+    ) in linhas
+    {
         if empresas.last().is_none_or(|ultima| ultima.id != empresa_id) {
             empresas.push(EmpresaDoEscopo {
                 id: empresa_id,
                 nome: empresa_nome,
+                menu: MenuDaEmpresa {
+                    pessoas,
+                    cargos,
+                    categorias,
+                    nova_fazenda,
+                    editar_empresa,
+                    novo_cartorio,
+                },
                 fazendas: Vec::new(),
             });
         }
@@ -382,6 +461,13 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
                 id,
                 nome,
                 municipio,
+                menu: MenuDaFazenda {
+                    renomear_fazenda,
+                    nova_sub_area,
+                    lancar_matricula,
+                    tornar_revisao_vigente,
+                    camadas_pendentes,
+                },
             });
         }
     }
@@ -390,10 +476,98 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
 
 #[cfg(test)]
 mod agrupar_escopo_tests {
-    use super::{EmpresaDoEscopo, FazendaDoEscopo, LinhaEscopo, agrupar_escopo};
+    use super::{EmpresaDoEscopo, FazendaDoEscopo, LinhaEscopo, MenuDaEmpresa, agrupar_escopo};
 
     fn linha(e: i64, en: &str, f: Option<i64>, fnome: Option<&str>) -> LinhaEscopo {
-        (e, en.to_owned(), f, fnome.map(str::to_owned), None)
+        (
+            e,
+            en.to_owned(),
+            f,
+            fnome.map(str::to_owned),
+            None,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        )
+    }
+
+    fn linha_com_menu(
+        e: i64,
+        en: &str,
+        f: Option<i64>,
+        fnome: Option<&str>,
+        pessoas: bool,
+        cargos: bool,
+        categorias: bool,
+    ) -> LinhaEscopo {
+        let mut linha = linha(e, en, f, fnome);
+        linha.5 = pessoas;
+        linha.6 = cargos;
+        linha.7 = categorias;
+        linha
+    }
+
+    // Cada flag de menu sai do banco pela linha da empresa: a da primeira linha vale para o grupo inteiro.
+    #[test]
+    fn flags_de_menu_seguem_a_linha_da_empresa() {
+        let grupos = agrupar_escopo(vec![
+            linha_com_menu(
+                10,
+                "Empresa A",
+                Some(20),
+                Some("Fazenda A"),
+                true,
+                false,
+                true,
+            ),
+            linha_com_menu(
+                10,
+                "Empresa A",
+                Some(21),
+                Some("Fazenda B"),
+                true,
+                false,
+                true,
+            ),
+            linha_com_menu(11, "Empresa B", None, None, false, true, false),
+        ]);
+        assert_eq!(
+            grupos[0].menu,
+            MenuDaEmpresa {
+                pessoas: true,
+                cargos: false,
+                categorias: true,
+                nova_fazenda: false,
+                editar_empresa: false,
+                novo_cartorio: false
+            }
+        );
+        assert_eq!(
+            grupos[1].menu,
+            MenuDaEmpresa {
+                pessoas: false,
+                cargos: true,
+                categorias: false,
+                nova_fazenda: false,
+                editar_empresa: false,
+                novo_cartorio: false
+            }
+        );
+    }
+
+    // Negativo: sem nenhuma flag, o menu da empresa vem tudo falso, nunca ausente.
+    #[test]
+    fn sem_flag_o_menu_vem_tudo_falso() {
+        let grupos = agrupar_escopo(vec![linha(12, "Empresa Vazia", None, None)]);
+        assert_eq!(grupos[0].menu, MenuDaEmpresa::default());
     }
 
     #[test]
@@ -416,6 +590,7 @@ mod agrupar_escopo_tests {
             vec![EmpresaDoEscopo {
                 id: 12,
                 nome: "Empresa Vazia".to_owned(),
+                menu: MenuDaEmpresa::default(),
                 fazendas: Vec::<FazendaDoEscopo>::new(),
             }]
         );
@@ -1058,6 +1233,158 @@ async fn catalogo_impl(
         fundo_google,
     )
     .map(crate::marcar_resposta_privada)
+}
+
+// Camadas aguardando publicação da fazenda (Django `servidor/catalogo/pendencias.py`): não publicadas, não vencidas e
+// de qualquer autor. Exige `publicar_camada` na fazenda inteira, a mesma ação do menu e do Django; a fazenda precisa
+// estar visível para a pessoa (ver na fazenda ou em sub-área, como `fazendas_autorizadas` do Django). A RLS de
+// `app.envio_camada` soma `ver` e `publicar_camada` (0030), então quem vê o link vê os dados; sem isso, 404 de inexistente.
+#[derive(Debug, Deserialize, Default)]
+pub struct ConsultaPendencias {
+    pagina: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub(crate) struct PendenciaCamada {
+    publico_id: String,
+    nome_original: Option<String>,
+    nome_camada: Option<String>,
+    tipo: Option<String>,
+    criado_em: String,
+    expira_em: String,
+    criado_por: Option<String>,
+}
+
+type LinhaPendencia = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+);
+
+pub async fn pendencias_de_camadas(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    uri: Uri,
+    Path((empresa, fazenda)): Path<(String, String)>,
+    Query(consulta): Query<ConsultaPendencias>,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match pendencias_impl(
+        &estado,
+        pessoa,
+        &empresa,
+        &fazenda,
+        consulta.pagina.as_deref(),
+    )
+    .await
+    {
+        Ok(resposta) => resposta,
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+// Empresa ou fazenda arquivada não tem pendência, como o Django (`_arquivada`). Sob RLS, empresa ausente conta como
+// arquivada (falha fechado).
+async fn arquivada_na_transacao(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_arquivada: bool,
+) -> Result<bool, Falha> {
+    let empresa_ativa: Option<bool> =
+        sqlx::query_scalar("SELECT arquivada_em IS NULL FROM app.empresa WHERE id = $1")
+            .bind(empresa_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(fazenda_arquivada || !empresa_ativa.unwrap_or(false))
+}
+
+async fn pendencias_impl(
+    estado: &EstadoWeb,
+    pessoa: i64,
+    empresa: &str,
+    fazenda: &str,
+    pagina: Option<&str>,
+) -> Result<Response, Falha> {
+    let Some((empresa_id, fazenda_id)) = ids_validos(empresa, fazenda) else {
+        return Ok(nao_encontrado());
+    };
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    let Some(fazenda_basica) = fazenda_autorizada(&mut tx, pessoa, empresa_id, fazenda_id).await?
+    else {
+        return Ok(nao_encontrado());
+    };
+    if !banco::pode_publicar_na_transacao(&mut tx, pessoa, empresa_id, fazenda_id).await? {
+        return Ok(nao_encontrado());
+    }
+    // A checagem de `publicar_camada` já foi feita acima, na mesma transação: não se repete por linha.
+    let arquivada = arquivada_na_transacao(&mut tx, empresa_id, fazenda_basica.arquivada).await?;
+    // Pendente (sem publicação), não vencida, da fazenda, de qualquer autor. Fazenda ou empresa arquivada (`$3`) não
+    // tem pendência. SQL literal: sem texto montado.
+    let (total,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM app.envio_camada e
+         WHERE e.empresa_id = $1 AND e.fazenda_id = $2 AND NOT $3
+           AND e.publicado_em IS NULL AND e.expira_em > now()",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .bind(arquivada)
+    .fetch_one(&mut *tx)
+    .await?;
+    let total_paginas = (total + ITENS_POR_PAGINA - 1) / ITENS_POR_PAGINA;
+    let pagina = pagina_servivel(pagina, total_paginas);
+    let deslocamento = (pagina - 1) * ITENS_POR_PAGINA;
+    // Ordem estável: criação e id. A lista não traz caminho do arquivo nem hash (a RLS e o GRANT da 0028 limitam as colunas).
+    // Datas em UTC no molde de 0015 (convites enviados): `YYYY-MM-DDTHH:MM:SSZ`.
+    let linhas: Vec<LinhaPendencia> = sqlx::query_as(
+        r#"SELECT e.publico_id::text, e.nome_original, e.nome_camada, e.tipo,
+                to_char(e.criado_em AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                to_char(e.expira_em AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                NULLIF(btrim(p.nome), '')
+         FROM app.envio_camada e
+         LEFT JOIN app.pessoa p ON p.id = e.criado_por_id
+         WHERE e.empresa_id = $1 AND e.fazenda_id = $2 AND NOT $3
+           AND e.publicado_em IS NULL AND e.expira_em > now()
+         ORDER BY e.criado_em, e.id
+         LIMIT $4 OFFSET $5"#,
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .bind(arquivada)
+    .bind(ITENS_POR_PAGINA)
+    .bind(deslocamento)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let itens: Vec<PendenciaCamada> = linhas.into_iter().map(pendencia_da_linha).collect();
+    Ok(crate::marcar_resposta_privada(
+        axum::Json(json!({
+            "total": total,
+            "pagina": pagina,
+            "total_paginas": total_paginas,
+            "itens": itens,
+        }))
+        .into_response(),
+    ))
+}
+
+fn pendencia_da_linha(linha: LinhaPendencia) -> PendenciaCamada {
+    let (publico_id, nome_original, nome_camada, tipo, criado_em, expira_em, criado_por) = linha;
+    PendenciaCamada {
+        publico_id,
+        nome_original,
+        nome_camada,
+        tipo,
+        criado_em,
+        expira_em,
+        criado_por,
+    }
 }
 
 struct LinhaAtributo {

@@ -88,6 +88,7 @@ else
   # Marca antes do up: se a criação falhar no meio, o trap ainda derruba o que subiu. Pilha só reutilizada não é limpa.
   subiu_pilha=1
   # --build: a imagem do banco vem de servidor/banco (compose.dev.yaml), nunca de uma tag local já existente.
+  # O `up` completo respeita `service_healthy` do banco, cujo healthcheck testa TCP.
   "${compose[@]}" up -d --build
 fi
 if [[ "$reusar_pilha" -eq 1 ]]; then
@@ -122,6 +123,12 @@ if [[ "$reusar_pilha" -eq 0 ]]; then
     -e PGPASSWORD="$PGPASSWORD" \
     app target/debug/banco seed
 fi
+# Convites do spec rust-convites (dado sintético, idempotente): roda a cada execução, com ou sem pilha reusada.
+"${compose[@]}" exec -T -e PGPASSWORD="$PHATI_BANCO_SUPER_SENHA" banco \
+  psql -U postgres -d phati_teste -v ON_ERROR_STOP=1 -q < "$raiz/navegador/rust-convites-seed.sql"
+# Administrador de plataforma do spec rust-empresa-nova (dado sintético, idempotente): mesma forma do seed de convites.
+"${compose[@]}" exec -T -e PGPASSWORD="$PHATI_BANCO_SUPER_SENHA" banco \
+  psql -U postgres -d phati_teste -v ON_ERROR_STOP=1 -q < "$raiz/navegador/rust-empresa-nova-seed.sql"
 export PHATI_URL_NAVEGADOR=http://localhost:30001
 export PHATI_ALVO_RUST=1
 # Senha da conta sintética da semente (a mesma de SENHA_SINTETICA em crates/web/tests/common): os specs leem daqui, não de literal.

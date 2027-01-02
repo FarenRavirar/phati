@@ -214,13 +214,15 @@ async fn arvore_mostra_a_sub_area_concedida_e_as_descendentes_nao_a_raiz() {
     pool.close().await;
 }
 
-// Nível 4 concedido sem o pai visível: a árvore não pode trazer essa raiz (o front monta só até o nível 3).
+// Nível 3 concedido com o pai de nível 2 fora do alcance: a árvore trata a sub-área como raiz (Django
+// `sub_areas_da_fazenda`) e não traz o ancestral. O nível 4 não existe mais: a constraint 0025 o recusa no banco.
 #[tokio::test]
-async fn arvore_nao_traz_raiz_de_nivel_4() {
+async fn arvore_traz_nivel_3_sem_pai_visivel_como_raiz_e_nao_o_ancestral() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     sqlx::query(
         "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel)
-         VALUES (9103, 10, 20, 102, 'Subarea Sintetica Quarta', 4)",
+         VALUES (9102, 10, 20, 100, 'Subarea Sintetica Pai Oculta', 2),
+                (9103, 10, 20, 9102, 'Subarea Sintetica Neta Oculta', 3)",
     )
     .execute(&pool)
     .await
@@ -237,9 +239,16 @@ async fn arvore_nao_traz_raiz_de_nivel_4() {
     let (status, corpo) =
         corpo_de(requisitar(&app, Some(&cookie), "/empresa/10/fazenda/20/arvore").await).await;
     assert_eq!(status, StatusCode::OK, "{corpo}");
+    let json: Value = serde_json::from_str(&corpo).unwrap();
+    assert_eq!(json["arvore"][0]["id"], 9103, "{corpo}");
+    assert_eq!(json["arvore"][0]["nivel"], 3, "{corpo}");
     assert!(
-        !corpo.contains("Subarea Sintetica Quarta"),
-        "raiz de nível 4 não entra: {corpo}"
+        !corpo.contains("Subarea Sintetica Pai Oculta"),
+        "ancestral fora do alcance não entra: {corpo}"
+    );
+    assert!(
+        !corpo.contains("Subarea Sintetica Raiz"),
+        "raiz 100 não entra: {corpo}"
     );
     common::limpar(&base, &nome).await;
     pool.close().await;

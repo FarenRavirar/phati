@@ -249,6 +249,11 @@ fn regra_pura_negar_por_padrao() {
         sub_area_id: None,
         pode_ver: true,
         pode_editar: false,
+        pode_criar_fazenda: false,
+        pode_criar_sub_area: false,
+        pode_renomear: false,
+        pode_lancar_matricula: false,
+        pode_tornar_revisao_vigente: false,
         revogada: false,
         inicio: true,
         fim: false,
@@ -258,7 +263,8 @@ fn regra_pura_negar_por_padrao() {
         dominio::Acao::Ver,
         dominio::Alvo::Fazenda {
             empresa_id: 10,
-            fazenda_id: 21
+            fazenda_id: 21,
+            arquivado: false,
         },
         &[autorizado]
     ));
@@ -267,7 +273,8 @@ fn regra_pura_negar_por_padrao() {
         dominio::Acao::Editar,
         dominio::Alvo::Fazenda {
             empresa_id: 10,
-            fazenda_id: 20
+            fazenda_id: 20,
+            arquivado: false,
         },
         &[autorizado]
     ));
@@ -276,7 +283,8 @@ fn regra_pura_negar_por_padrao() {
         dominio::Acao::Ver,
         dominio::Alvo::Fazenda {
             empresa_id: 10,
-            fazenda_id: 20
+            fazenda_id: 20,
+            arquivado: false,
         },
         &[autorizado]
     ));
@@ -285,7 +293,8 @@ fn regra_pura_negar_por_padrao() {
         dominio::Acao::Ver,
         dominio::Alvo::Fazenda {
             empresa_id: 10,
-            fazenda_id: 20
+            fazenda_id: 20,
+            arquivado: false,
         },
         &[]
     ));

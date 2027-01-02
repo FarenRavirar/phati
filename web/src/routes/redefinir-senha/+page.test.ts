@@ -7,8 +7,8 @@ import Pagina from './+page.svelte';
 describe('tela de redefinição da senha no SvelteKit (T6.1, paridade com redefinir_senha.html)', () => {
 	const { body } = render(Pagina);
 
-	it('mostra título, campos e botão iguais ao Django', () => {
-		expect(body).toContain('<h1>Escolher uma senha nova</h1>');
+	it('mostra título, campos e botão da tela de senha', () => {
+		expect(body).toContain('<h1>Escolher sua senha</h1>');
 		expect(body).toContain('Senha nova');
 		expect(body).toContain('Repita a senha');
 		expect(body).toContain('Salvar senha');

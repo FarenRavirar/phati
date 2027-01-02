@@ -63,7 +63,9 @@ fn responder_erro(status: StatusCode, codigo: &str) -> Response {
     (status, axum::Json(json!({ "erro": codigo }))).into_response()
 }
 
-async fn avisar_troca(estado: EstadoWeb, pessoa_id: i64) {
+/// Aviso de troca de senha (Django `enviar_aviso_de_troca`). Chamado depois do commit, em segundo plano; a troca voluntária
+/// (`trocar_senha.rs`) usa esta mesma função.
+pub(crate) async fn avisar_troca(estado: EstadoWeb, pessoa_id: i64) {
     let Some(config) = estado.envio.clone() else {
         // Sem canal, o aviso não sai; a troca já foi gravada, então é só o log.
         tracing::warn!(

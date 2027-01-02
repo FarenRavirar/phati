@@ -3,6 +3,8 @@
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 
@@ -111,7 +113,7 @@ test('processo: decisão deny do hook é repassada', () => {
 test('processo: pedido ask vira deny APROVACAO_PENDENTE', () => {
   // `git merge` e não `git commit`: com o stage vazio, o revisao-pre-commit-gate nega o commit antes
   // de o ask do autorizacao-gate chegar ao adaptador, e o veredito deixa de ser o APROVACAO_PENDENTE.
-  const { json } = executar({ tool_name: 'Bash', tool_input: { command: 'git merge feature-x' }, cwd: RAIZ });
+  const { json } = executar({ tool_name: 'Bash', tool_input: { command: 'git merge feature-x' }, cwd: RAIZ }, { PHATI_EXECUTOR_ATIVO: '1' });
   assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(json.hookSpecificOutput.permissionDecisionReason, /^APROVACAO_PENDENTE: git merge feature-x/);
 });
@@ -149,5 +151,23 @@ test('processo: valor hostil falha fechado', () => {
   for (const payload of casos) {
     const { json } = executar(payload);
     assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
+  }
+});
+
+test('processo: projeto alheio passa neutro, sem deny nem reescrita', () => {
+  const alheio = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pretooluse-alheio-'));
+  try {
+    const { status, json } = executar({
+      tool_name: 'Bash', tool_input: { command: 'git push --force' }, cwd: alheio,
+    });
+    assert.equal(status, 0);
+    assert.equal(json.hookSpecificOutput.hookEventName, 'PreToolUse');
+    assert.equal('permissionDecision' in json.hookSpecificOutput, false);
+    assert.equal('permissionDecisionReason' in json.hookSpecificOutput, false);
+    assert.equal(require('./codex-pretooluse.js').executar({
+      tool_name: 'Bash', tool_input: { command: 'git push --force' }, cwd: alheio,
+    }).decisao, 'allow');
+  } finally {
+    fs.rmSync(alheio, { recursive: true, force: true });
   }
 });

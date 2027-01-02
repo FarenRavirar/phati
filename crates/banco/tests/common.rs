@@ -1,12 +1,18 @@
 #![allow(dead_code)]
 
+use banco::concessoes::NovaConcessao;
+use banco::convite::{
+    ErroConvidar, Escopo, NovoConvite, ResultadoConvite, Situacao, convidar_por_cpf, pode_convidar,
+};
+use banco::empresa::{EmpresaCriada, ErroCriarEmpresa, NovaEmpresa, criar_empresa_com_titular};
 use banco::{ChaveCpf, migrar};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Row};
+use std::borrow::Cow;
 use std::str::FromStr;
 
 // Chaves de teste derivadas em tempo de execução (SHA-256 de um rótulo): nenhum literal de chave no código.
@@ -36,6 +42,9 @@ pub fn chave_teste() -> ChaveCpf {
 
 // Mesma chave em todos os chamadores (crates/banco e crates/web) para serializar a criação dos papéis.
 pub const CHAVE_LOCK_PROVISIONAMENTO: i64 = 0x5048_4154_4930_3138;
+
+// Serializa a instalação da barreira de CREATE TRIGGER no banco compartilhado (chamadas paralelas de common::banco).
+const CHAVE_LOCK_BARREIRA_GATILHO: i64 = 0x5048_4154_4930_3232;
 
 // Extensões da migração: também são provisionamento privilegiado (superusuário), como os papéis.
 // A migração usa CREATE EXTENSION IF NOT EXISTS e roda com o dono NOSUPERUSER/NOCREATEROLE.
@@ -106,6 +115,36 @@ pub async fn provisionar_papeis(pool: &PgPool) {
     resultado.expect("provisiona papéis de teste");
     extensoes.expect("provisiona extensões de teste");
     desbloqueio.expect("libera trava de provisionamento de papéis");
+}
+
+// Funções de uma migração, com dono `phati_migracao`: PUBLIC sem EXECUTE, e o papel app executa só o que `app_executa` diz.
+pub async fn conferir_funcoes_dono(su: &PgPool, funcoes: &[(&str, bool)]) {
+    for (funcao, app_executa) in funcoes {
+        let dono_da_funcao: String = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT pg_get_userbyid(p.proowner)::text FROM pg_proc p WHERE p.oid = '{funcao}'::regprocedure"
+        )))
+        .fetch_one(su)
+        .await
+        .unwrap();
+        assert_eq!(
+            dono_da_funcao, "phati_migracao",
+            "{funcao} com o dono da migração"
+        );
+        let publico: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT has_function_privilege('public', '{funcao}', 'EXECUTE')"
+        )))
+        .fetch_one(su)
+        .await
+        .unwrap();
+        assert!(!publico, "{funcao}: PUBLIC não executa");
+        let app: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT has_function_privilege('app', '{funcao}', 'EXECUTE')"
+        )))
+        .fetch_one(su)
+        .await
+        .unwrap();
+        assert_eq!(app, *app_executa, "{funcao}: o papel app executa");
+    }
 }
 
 pub async fn criar_banco(base: &str, nome: &str) {
@@ -241,6 +280,69 @@ pub async fn preparar_banco_dono(base: &str, nome: &str, dono: &str) -> (PgPool,
     .unwrap();
     let pool_dono = pool_do_dono(base, nome, dono).await;
     (admin, su, pool_dono)
+}
+
+// `migrador` é o `sqlx::migrate!()` de quem chama: o macro fica fora deste arquivo, que o web também compila por #[path].
+/// Aplica pelo dono as migrações de versão menor que `limite`, em ordem (o runner de produção).
+pub async fn aplicar_ate_versao(
+    conexao: &mut sqlx::PgConnection,
+    mut migrador: sqlx::migrate::Migrator,
+    limite: i64,
+) {
+    migrador.migrations = Cow::Owned(
+        migrador
+            .migrations
+            .iter()
+            .filter(|m| m.version < limite)
+            .cloned()
+            .collect(),
+    );
+    migrador
+        .run(conexao)
+        .await
+        .expect("migrações anteriores aplicadas pelo dono");
+}
+
+/// Aplica pelo dono só a migração de versão `versao`, sobre o estado que já estiver no banco.
+pub async fn aplicar_so_versao(
+    conexao: &mut sqlx::PgConnection,
+    mut migrador: sqlx::migrate::Migrator,
+    versao: i64,
+) -> Result<(), sqlx::migrate::MigrateError> {
+    migrador.migrations = Cow::Owned(
+        migrador
+            .migrations
+            .iter()
+            .filter(|m| m.version == versao)
+            .cloned()
+            .collect(),
+    );
+    migrador.set_ignore_missing(true);
+    migrador.run(conexao).await
+}
+
+/// Faz a sessão ser o próprio dono (`session_user` e `current_user`), como o serviço `migracao` em produção
+/// (`DATABASE_URL` com o dono). Só `SET ROLE` deixaria o `session_user` no superusuário.
+pub async fn assumir_sessao_do_dono(conexao: &mut sqlx::PgConnection, dono: &str) {
+    sqlx::query(AssertSqlSafe(format!("SET SESSION AUTHORIZATION {dono}")))
+        .execute(&mut *conexao)
+        .await
+        .unwrap();
+    let sessao: String = sqlx::query_scalar("SELECT session_user::text")
+        .fetch_one(&mut *conexao)
+        .await
+        .unwrap();
+    assert_eq!(sessao, dono, "a sessão da migração precisa ser o dono");
+}
+
+/// Derruba o banco de teste criado por `preparar_banco_dono` (forçado, com conexões abertas).
+pub async fn descartar_banco(admin: &PgPool, nome: &str) {
+    sqlx::query(AssertSqlSafe(format!(
+        "DROP DATABASE \"{nome}\" WITH (FORCE)"
+    )))
+    .execute(admin)
+    .await
+    .unwrap();
 }
 
 pub fn objeto(valor: Value) -> Map<String, Value> {
@@ -437,7 +539,7 @@ INSERT INTO catalogo_tema VALUES (1, 'Tema Sintetico', 1, NULL, NULL, NULL, 'Des
 INSERT INTO catalogo_estudo VALUES (1, '0b1c2d3e-0000-4000-8000-000000000001', 'Estudo Sintetico', 1, 1, 1, NULL, NULL, NULL);
 INSERT INTO catalogo_regra VALUES (1, 'R-SINT-1', 1, 'tipo_sintetico', '{}', NULL, 'mensagem sintetica', 1, '2026-01-01 00:00+00', NULL, 1);
 INSERT INTO catalogo_camada_esperada VALUES
- (1, NULL, NULL, 'SOLO', 'Solo', 'Camada sintetica', ARRAY['Polygon'], 'obrigatoria', 1, 1, 1, 1, NULL);
+ (1, NULL, NULL, 'SOLO', 'Solo', 'Camada sintetica', ARRAY['poligono'], 'obrigatoria', 1, 1, 1, 1, NULL);
 INSERT INTO catalogo_esquema_camada VALUES (1, 1, 1, '2026-01-01 00:00+00', 1, 1);
 INSERT INTO catalogo_atributo_esperado VALUES
  (1, 'ph', 'pH', 'numero', '', 'opcional', NULL, 0, 14, '', '[]', NULL, false, '', '', '', false, 1, NULL, 1, 1);
@@ -588,6 +690,152 @@ pub async fn avancar_sequencias_de_teste(pool: &PgPool) {
     .expect("eleva sequências de id acima dos ids fixos dos testes");
 }
 
+/// Pool como o papel `app` de produção (`SET ROLE app` em cada conexão), no mesmo banco de `banco()`: a RLS vale.
+/// O pool de `banco()` é de superusuário (ignora RLS) e serve só para semear e conferir.
+pub async fn pool_app() -> PgPool {
+    let url = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    PgPoolOptions::new()
+        .max_connections(5)
+        .after_connect(|conexao, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE app").execute(&mut *conexao).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .expect("conecta como o papel app")
+}
+
+/// Espera até uma sessão ficar presa na trava de `pid` (pelo pid de quem a segura); falha depois de 20 s.
+pub async fn espera_trava(pool: &PgPool, pid: i32) {
+    let limite = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
+    while !sqlx::query_scalar::<_, bool>(sql)
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    {
+        assert!(
+            std::time::Instant::now() < limite,
+            "nenhuma sessão esperou a trava do pid {pid}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Como `espera_trava`, mas retorna também se `tarefa` acabar antes (o teste reprova pelo resultado).
+pub async fn espera_trava_ou_fim<T>(pool: &PgPool, pid: i32, tarefa: &tokio::task::JoinHandle<T>) {
+    let limite = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
+    loop {
+        let preso: bool = sqlx::query_scalar(sql)
+            .bind(pid)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if preso || tarefa.is_finished() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < limite,
+            "nenhuma sessão esperou a trava do pid {pid}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Banco descartável próprio deste teste, migrado e com segredo da RLS: para DDL de teste (gatilho, função) que
+/// tomaria trava exclusiva sobre tabela do banco compartilhado. Devolve também base e nome para `limpar_banco`.
+pub async fn banco_isolado(prefixo: &str) -> (PgPool, String, String) {
+    static SEQUENCIA_ISOLADO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let base = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    let nome = format!(
+        "phati020_{prefixo}_{}_{}_{}",
+        std::process::id(),
+        nanos(),
+        SEQUENCIA_ISOLADO.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    criar_banco(&base, &nome).await;
+    let pool = banco::conectar(&url_com_banco(&base, &nome))
+        .await
+        .expect("conecta no banco isolado");
+    migrar(&pool).await.expect("migra o banco isolado");
+    avancar_sequencias_de_teste(&pool).await;
+    sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING")
+        .execute(&pool)
+        .await
+        .expect("provisiona segredo de teste no banco isolado");
+    (pool, base, nome)
+}
+
+// As migrações usam CREATE TRIGGER (0009 e 0026) e produzem DDL de teste legítimo: a sessão de migração da barreira
+// compartilhada fica isenta pelo GUC, e a conexão é própria (o GUC não vaza para as conexões dos testes).
+async fn migrar_banco_compartilhado(url: &str) {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conexao, _| {
+            Box::pin(async move {
+                sqlx::query("SET phati.migracao_teste = 'on'")
+                    .execute(&mut *conexao)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(url)
+        .await
+        .expect("conecta para migrar o banco compartilhado");
+    migrar(&pool).await.expect("migra banco descartável");
+    pool.close().await;
+}
+
+// Barreira no banco de teste compartilhado: CREATE TRIGGER é DDL de teste que toma trava exclusiva na tabela e
+// interfere nos testes paralelos; o gatilho de evento recusa antes da execução e manda usar banco_isolado. Event
+// trigger exige superusuário (o papel de teste é superusuário no CI e no harness); nunca entra em migração de produção.
+async fn instalar_barreira_gatilho(pool: &PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(CHAVE_LOCK_BARREIRA_GATILHO)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE OR REPLACE FUNCTION public.phati_recusar_create_trigger_teste()
+         RETURNS event_trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF current_setting('phati.migracao_teste', true) = 'on' THEN
+             RETURN;
+           END IF;
+           RAISE EXCEPTION 'CREATE TRIGGER no banco de teste compartilhado: use common::banco_isolado (gatilho de teste toma trava exclusiva e atrapalha os testes paralelos)';
+         END $$",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let existe: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'phati_recusar_create_trigger_teste')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    if !existe {
+        sqlx::raw_sql(
+            "CREATE EVENT TRIGGER phati_recusar_create_trigger_teste ON ddl_command_start
+             WHEN TAG IN ('CREATE TRIGGER')
+             EXECUTE FUNCTION public.phati_recusar_create_trigger_teste()",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
 pub async fn banco() -> PgPool {
     let url = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
@@ -595,7 +843,8 @@ pub async fn banco() -> PgPool {
         .await
         .expect("conecta no banco descartável");
     provisionar_papeis(&pool).await;
-    migrar(&pool).await.expect("migra banco descartável");
+    migrar_banco_compartilhado(&url).await;
+    instalar_barreira_gatilho(&pool).await;
     avancar_sequencias_de_teste(&pool).await;
     sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING")
         .execute(&pool)
@@ -619,6 +868,24 @@ pub async fn banco() -> PgPool {
         .await
         .unwrap();
     pool
+}
+
+// Pool em que cada conexão faz `SET ROLE app`: mesma condição do servidor em produção, com RLS e sem bypass. O pool
+// de `banco()` é superusuário e serve ao provisionamento; o teste de regra de acesso precisa rodar como app.
+pub async fn pool_como_app() -> PgPool {
+    let url = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(|conexao, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE app").execute(&mut *conexao).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .expect("conecta como papel app")
 }
 
 fn separar_query(url: &str) -> (&str, Option<&str>) {
@@ -692,10 +959,6 @@ pub async fn segredo(pool: &PgPool) -> Vec<u8> {
 
 pub async fn inserir_catalogo(pool: &PgPool) {
     sqlx::query("INSERT INTO app.cargo (id,empresa_id,nome) VALUES (40,10,'Leitura') ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO app.permissao (id,chave) VALUES (50,'ver') ON CONFLICT DO NOTHING")
-        .execute(pool)
-        .await
-        .unwrap();
     // Reusa a permissão 'ver' se o seed sintético já a criou (chave é única no banco).
     sqlx::query("INSERT INTO app.cargo_permissao (cargo_id,permissao_id) SELECT 40,id FROM app.permissao WHERE chave='ver' ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,cargo_id) VALUES (60,30,10,20,40) ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
@@ -807,6 +1070,561 @@ pub fn aplicar_dono(comando: &mut tokio::process::Command, url: &str) {
         .env("PHATI_BANCO_NOME", banco_nome)
         .env("PHATI_BANCO_DONO_USUARIO", usuario)
         .env("PHATI_BANCO_DONO_SENHA", senha);
+}
+
+// Auxiliares de montagem dos testes de convite (spec 021 F2): empresa, cargos, concessões e chamadas.
+pub struct Empresa {
+    pub id: i64,
+    pub admin: i64,
+    pub fazenda_a: i64,
+    pub fazenda_b: i64,
+}
+
+// Empresa nova (titular Administrador da empresa inteira) e duas fazendas.
+pub async fn empresa(pool: &PgPool) -> Empresa {
+    let plataforma = nova_pessoa(pool, true, None).await;
+    let segredo = segredo(pool).await;
+    let chave = chave_teste();
+    let cpf = cpf_de(base_cpf(), 1);
+    let nome = format!("Empresa Convite {}", nanos());
+    // O hash do segredo é único no banco: cada criação leva o seu.
+    let hash_segredo = hash_segredo_unico();
+    let criada = criar_empresa_com_titular(
+        pool,
+        plataforma,
+        &NovaEmpresa {
+            nome: &nome,
+            nome_titular: "Administrador Sintetico",
+            email_titular: "admin@exemplo.test",
+            cpf_busca: &chave.busca(&cpf),
+            cpf_cifrado: &chave.cifrar(&cpf).unwrap(),
+            hash_segredo: &hash_segredo,
+        },
+        &segredo,
+    )
+    .await
+    .expect("empresa de teste");
+    Empresa {
+        id: criada.empresa_id,
+        admin: criada.titular_id,
+        fazenda_a: fazenda(pool, criada.empresa_id, "Fazenda A").await,
+        fazenda_b: fazenda(pool, criada.empresa_id, "Fazenda B").await,
+    }
+}
+
+pub async fn fazenda(pool: &PgPool, empresa: i64, nome: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO app.fazenda (empresa_id, nome) VALUES ($1, $2) RETURNING id")
+        .bind(empresa)
+        .bind(nome)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+pub async fn cargo_base(pool: &PgPool, empresa: i64, base: &str) -> i64 {
+    sqlx::query_scalar("SELECT id FROM app.cargo WHERE empresa_id = $1 AND base = $2 AND de_base")
+        .bind(empresa)
+        .bind(base)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+// Cargo personalizado com as permissões dadas.
+pub async fn cargo_proprio(pool: &PgPool, empresa: i64, base: &str, chaves: &[&str]) -> i64 {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO app.cargo (empresa_id, nome, nivel, base, de_base) VALUES ($1, $2, 0, $3, false) RETURNING id",
+    )
+    .bind(empresa)
+    .bind(format!("Cargo {base} {}", nanos()))
+    .bind(base)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let chaves: Vec<String> = chaves.iter().map(|c| (*c).to_owned()).collect();
+    sqlx::query("INSERT INTO app.cargo_permissao (cargo_id, permissao_id) SELECT $1, p.id FROM app.permissao p WHERE p.chave = ANY($2)")
+        .bind(id)
+        .bind(chaves)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+// Concessão viva com categorias (ids); escopo de fazenda, ou da empresa se `fazenda` for None.
+pub async fn conceder(
+    pool: &PgPool,
+    pessoa: i64,
+    cargo: i64,
+    empresa: i64,
+    fazenda: Option<i64>,
+    categorias: &[i64],
+) {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO app.concessao (pessoa_id, empresa_id, fazenda_id, cargo_id) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(pessoa)
+    .bind(empresa)
+    .bind(fazenda)
+    .bind(cargo)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao_categoria (concessao_id, categoria)
+         SELECT $1, COALESCE(cd.chave, 'id:' || cd.id) FROM app.categoria_dado cd WHERE cd.id = ANY($2)",
+    )
+    .bind(id)
+    .bind(categorias)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+// Concessão de cargo de base na fazenda dada, sem categoria.
+pub async fn conceder_base(pool: &PgPool, pessoa: i64, base: &str, empresa: i64, fazenda: i64) {
+    let cargo = cargo_base(pool, empresa, base).await;
+    conceder(pool, pessoa, cargo, empresa, Some(fazenda), &[]).await;
+}
+
+pub async fn categoria(pool: &PgPool, empresa: i64, nome: &str) -> i64 {
+    sqlx::query_scalar("SELECT id FROM app.categoria_dado WHERE empresa_id = $1 AND nome = $2")
+        .bind(empresa)
+        .bind(nome)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+pub fn escopo(cargo: i64, empresa: i64, fazenda: i64, categorias: &[i64]) -> Escopo<'_> {
+    Escopo {
+        cargo_id: cargo,
+        empresa_id: empresa,
+        fazenda_id: Some(fazenda),
+        sub_area_id: None,
+        inicio: None,
+        fim: None,
+        categorias,
+    }
+}
+
+// Comando sem resultado. Só entram no SQL ids e números do próprio teste.
+pub async fn exec<'c>(executor: impl sqlx::Executor<'c, Database = Postgres>, sql: String) {
+    sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(executor)
+        .await
+        .unwrap();
+}
+
+pub async fn um<T>(pool: &PgPool, sql: String) -> T
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
+    sqlx::query_as(AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+// CPF sintético: a base é sorteada por processo; `n` distingue as pessoas do teste.
+pub fn cpf(n: u128) -> String {
+    static BASE: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    cpf_de(*BASE.get_or_init(base_cpf), n)
+}
+
+// Empresa sintética com a fazenda A e um cargo técnico base.
+pub async fn montar() -> (PgPool, Empresa, i64) {
+    let pool = banco().await;
+    let e = empresa(&pool).await;
+    let tec = cargo_base(&pool, e.id, "tecnico").await;
+    (pool, e, tec)
+}
+
+// Escopo da fazenda A, sem categoria, sem período (período aberto).
+pub fn esc<'a>(cargo: i64, e: &Empresa, cats: &'a [i64]) -> Escopo<'a> {
+    Escopo {
+        cargo_id: cargo,
+        empresa_id: e.id,
+        fazenda_id: Some(e.fazenda_a),
+        sub_area_id: None,
+        inicio: None,
+        fim: None,
+        categorias: cats,
+    }
+}
+
+// Pessoa ativa com origem na empresa: é o que a lista de pessoas mostra, e o alcance de `conceder` a inclui.
+pub async fn pessoa_de(pool: &PgPool, empresa_id: i64) -> i64 {
+    let id = nova_pessoa(pool, false, None).await;
+    sqlx::query("UPDATE app.pessoa SET empresa_origem_id = $1 WHERE id = $2")
+        .bind(empresa_id)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+// Pedido de concessão com o escopo e o período do teste.
+pub fn nova<'a>(
+    pessoa: i64,
+    cargo: i64,
+    empresa: i64,
+    fazenda: Option<i64>,
+    categorias: &'a [i64],
+) -> NovaConcessao<'a> {
+    NovaConcessao {
+        pessoa,
+        cargo_id: cargo,
+        empresa_id: empresa,
+        fazenda_id: fazenda,
+        sub_area_id: None,
+        inicio: None,
+        fim: None,
+        categorias,
+    }
+}
+
+pub async fn contar_concessoes(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2")
+        .bind(pessoa)
+        .bind(cargo)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+pub async fn concessao_de(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
+    sqlx::query_scalar("SELECT id FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2 ORDER BY id DESC LIMIT 1")
+        .bind(pessoa)
+        .bind(cargo)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+// (revogada, revogada_por_id) da concessão.
+pub async fn estado_revogacao(pool: &PgPool, concessao: i64) -> (bool, Option<i64>) {
+    sqlx::query_as(
+        "SELECT revogada_em IS NOT NULL, revogada_por_id FROM app.concessao WHERE id = $1",
+    )
+    .bind(concessao)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// Escopo de fazenda, ou de sub-área dentro dela.
+pub fn escopo_de(
+    cargo: i64,
+    e: &Empresa,
+    fazenda: Option<i64>,
+    sub: Option<i64>,
+) -> Escopo<'static> {
+    Escopo {
+        cargo_id: cargo,
+        empresa_id: e.id,
+        fazenda_id: fazenda,
+        sub_area_id: sub,
+        inicio: None,
+        fim: None,
+        categorias: &[],
+    }
+}
+
+// Pedido com o escopo de fazenda inteira, sem categoria e sem período.
+pub fn esc_fazenda(cargo: i64, e: &Empresa) -> Escopo<'static> {
+    escopo_de(cargo, e, Some(e.fazenda_a), None)
+}
+
+// Convites de uma pessoa, pendentes ou não.
+pub async fn convites_de(pool: &PgPool, pessoa: i64) -> i64 {
+    contar(
+        pool,
+        "SELECT count(*) FROM app.convite WHERE pessoa_id = $1",
+        pessoa,
+    )
+    .await
+}
+
+pub async fn concessoes_da_pessoa(pool: &PgPool, pessoa: i64) -> i64 {
+    contar(
+        pool,
+        "SELECT count(*) FROM app.concessao WHERE pessoa_id = $1",
+        pessoa,
+    )
+    .await
+}
+
+pub async fn situacao_do_convite(pool: &PgPool, convite: i64) -> (bool, bool) {
+    sqlx::query_as(
+        "SELECT aceito_em IS NOT NULL, recusado_em IS NOT NULL FROM app.convite WHERE id = $1",
+    )
+    .bind(convite)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// Pessoa nova (CPF `n`) com convite pendente de `quem` no escopo dado. Devolve (pessoa, convite).
+pub async fn pessoa_com_convite(
+    pool: &PgPool,
+    quem: i64,
+    escopo: Escopo<'_>,
+    n: u128,
+) -> (i64, i64) {
+    let pessoa = nova_pessoa(pool, false, Some(&cpf(n))).await;
+    match convidar(pool, quem, &escopo, &cpf(n))
+        .await
+        .expect("convite gravado")
+        .situacao
+    {
+        Situacao::Convite { convite, .. } => (pessoa, convite),
+        outra => panic!("devia gravar convite: {outra:?}"),
+    }
+}
+
+pub async fn convidar(
+    pool: &PgPool,
+    quem: i64,
+    esc: &Escopo<'_>,
+    cpf: &str,
+) -> Result<ResultadoConvite, ErroConvidar> {
+    let chave = chave_teste();
+    let busca = chave.busca(cpf);
+    let cifrado = chave.cifrar(cpf).unwrap();
+    let segredo = segredo(pool).await;
+    let hash_segredo = hash_segredo_unico();
+    let pessoa = NovoConvite {
+        nome: "Convidado Sintetico",
+        email: "convidado@exemplo.test",
+        cpf_busca: &busca,
+        cpf_cifrado: &cifrado,
+        hash_segredo: &hash_segredo,
+    };
+    convidar_por_cpf(pool, quem, esc, &pessoa, &segredo).await
+}
+
+pub async fn pode(pool: &PgPool, quem: i64, esc: &Escopo<'_>) -> bool {
+    let segredo = segredo(pool).await;
+    pode_convidar(pool, quem, esc, &segredo).await.unwrap()
+}
+
+pub async fn contar(pool: &PgPool, sql: &'static str, id: i64) -> i64 {
+    sqlx::query_scalar(sql)
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+pub async fn pessoas_do_cpf(pool: &PgPool, cpf: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM app.pessoa WHERE cpf_busca = $1")
+        .bind(chave_teste().busca(cpf))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+// Convidador com cargo de base na fazenda A.
+pub async fn convidador(pool: &PgPool, e: &Empresa, base: &str) -> i64 {
+    let pessoa = nova_pessoa(pool, false, None).await;
+    conceder_base(pool, pessoa, base, e.id, e.fazenda_a).await;
+    pessoa
+}
+
+// Auxiliares de convite (spec 021 F2): CPF sintético, sempre gerado com os verificadores certos, e pessoa com id da
+// sequência (nada de id fixo, para o teste não colidir com outro que roda na mesma base).
+// Execuções repetidas reaproveitam o banco de teste: nome e CPF saem únicos por execução.
+pub fn nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}
+
+static CONTADOR_SEGREDO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// Hash de segredo único no banco (pedido_redefinicao.hash_segredo é UNIQUE). Só nanos() colide: processos paralelos
+// de nextest leem o relógio no mesmo ns (medido: 8 processos em laço repetiram valores). Entram nanos (execuções
+// repetidas no banco reaproveitado), pid (processos vivos ao mesmo tempo) e contador (chamadas do mesmo processo).
+pub fn hash_segredo_unico() -> String {
+    let n = CONTADOR_SEGREDO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    banco::sha256_hex(format!("segredo-{}-{}-{}", nanos(), std::process::id(), n).as_bytes())
+}
+
+// CPF válido de 11 dígitos a partir de 9 dígitos-base: calcula os dois verificadores.
+pub fn cpf_valido(base: &str) -> String {
+    let digitos: Vec<u32> = base.bytes().map(|b| u32::from(b - b'0')).collect();
+    let verificador = |itens: &[u32], peso_inicial: u32| {
+        let soma: u32 = itens
+            .iter()
+            .enumerate()
+            .map(|(i, d)| d * (peso_inicial - i as u32))
+            .sum();
+        let resto = (soma * 10) % 11;
+        if resto == 10 { 0 } else { resto }
+    };
+    let primeiro = verificador(&digitos, 10);
+    let mut completos = digitos.clone();
+    completos.push(primeiro);
+    let segundo = verificador(&completos, 11);
+    format!("{base}{primeiro}{segundo}")
+}
+
+// Monta a `NovaEmpresa` (titular, e-mail e segredo sintéticos) e chama a criação. `empresa()` também monta uma, com dados sintéticos próprios.
+pub async fn criar_com(
+    pool: &PgPool,
+    segredo: &[u8],
+    solicitante: i64,
+    nome: &str,
+    cpf: &str,
+) -> Result<EmpresaCriada, ErroCriarEmpresa> {
+    let chave = chave_teste();
+    let busca = chave.busca(cpf);
+    let cifrado = chave.cifrar(cpf).unwrap();
+    let hash_segredo = banco::sha256_hex(format!("{nome}{cpf}").as_bytes());
+    let nova = banco::empresa::NovaEmpresa {
+        nome,
+        nome_titular: "Titular Sintetico",
+        email_titular: "titular@exemplo.test",
+        cpf_busca: &busca,
+        cpf_cifrado: &cifrado,
+        hash_segredo: &hash_segredo,
+    };
+    criar_empresa_com_titular(pool, solicitante, &nova, segredo).await
+}
+
+pub async fn pessoa(pool: &PgPool, id: i64, plataforma: bool) {
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, senha_hash, administrador_plataforma, ativo)
+         VALUES ($1, $2, 'hash-sintetico', $3, true) ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(format!("removido:{id}"))
+    .bind(plataforma)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+// CPF sintético distinto por `n` dentro de uma base sorteada na execução.
+pub fn cpf_de(base: u128, n: u128) -> String {
+    cpf_valido(&format!("{:09}", (base + n) % 1_000_000_000))
+}
+
+// Base de CPF sintético: um deslocamento sorteado por processo de teste, mais 1000 por chamada. Dentro do processo, duas
+// chamadas nunca somam o mesmo CPF (`n` das chamadas fica abaixo de 1000). Entre processos, o sorteio evita colisão.
+// O relógio não serve: testes em paralelo leem o mesmo nanossegundo e geram o mesmo CPF (índice único em `pessoa`).
+pub fn base_cpf() -> u128 {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static DESLOCAMENTO: OnceLock<u128> = OnceLock::new();
+    static CHAMADAS: AtomicU64 = AtomicU64::new(0);
+    let inicio = *DESLOCAMENTO.get_or_init(|| {
+        u128::from(
+            std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish(),
+        ) % 1_000_000_000
+    });
+    let chamada = u128::from(CHAMADAS.fetch_add(1, Ordering::Relaxed));
+    (inicio + chamada * 1_000) % 1_000_000_000
+}
+
+// Pessoa nova com id da sequência; `cpf` (sintético) entra com a busca e a cifra, como o titular de um convite existente.
+pub async fn nova_pessoa(pool: &PgPool, plataforma: bool, cpf: Option<&str>) -> i64 {
+    let (busca, cifrado) = match cpf {
+        Some(valor) => (
+            Some(chave_teste().busca(valor)),
+            Some(chave_teste().cifrar(valor).unwrap()),
+        ),
+        None => (None, None),
+    };
+    let id: i64 = sqlx::query_scalar("SELECT nextval(pg_get_serial_sequence('app.pessoa', 'id'))")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, senha_hash, administrador_plataforma, ativo, cpf_busca, cpf_cifrado, nome, email)
+         VALUES ($1, $2, 'hash-sintetico', $3, true, $4, $5, 'Pessoa Sintetica', 'pessoa@exemplo.test')",
+    )
+    .bind(id)
+    .bind(format!("removido:{id}"))
+    .bind(plataforma)
+    .bind(busca)
+    .bind(cifrado)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// Seed sintético do território (spec 022 T1.7): empresa 9901, fazendas 9911 e 9912, sub-áreas de nível 1 a 3
+/// (9921 a 9923), os nomes dos níveis (9931 a 9933) e duas pessoas: 9941 vê a fazenda (cargo 9961, concessão 9951) e
+/// 9942 não tem concessão. A pessoa usa o CPF legado de `banco::valor_legado`, nunca CPF em claro. Ids próprios.
+pub async fn semear_territorio_sintetico(pool: &PgPool) {
+    let comandos = [
+        "INSERT INTO app.empresa (id,nome) VALUES (9901,'Seed J022 Empresa') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.fazenda (id,empresa_id,nome) VALUES (9911,9901,'Seed J022 Fazenda') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.fazenda (id,empresa_id,nome) VALUES (9912,9901,'Seed J022 Fazenda Livre') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel,caminho) VALUES (9921,9901,9911,NULL,'Seed J022 Gleba',1,'/') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel,caminho) VALUES (9922,9901,9911,9921,'Seed J022 Quadra',2,'/9921/') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel,caminho) VALUES (9923,9901,9911,9922,'Seed J022 Lote',3,'/9921/9922/') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.nivel_divisao (id,empresa_id,nivel,nome) VALUES (9931,9901,1,'Gleba') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.nivel_divisao (id,empresa_id,nivel,nome) VALUES (9932,9901,2,'Quadra') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.nivel_divisao (id,empresa_id,nivel,nome) VALUES (9933,9901,3,'Lote') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.cargo (id,empresa_id,nome) VALUES (9961,9901,'Seed J022 Ver') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.cargo_permissao (cargo_id,permissao_id) SELECT 9961,id FROM app.permissao WHERE chave='ver' ON CONFLICT DO NOTHING",
+    ];
+    for comando in comandos {
+        sqlx::query(comando).execute(pool).await.unwrap();
+    }
+    for pessoa in [9941_i64, 9942] {
+        sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES ($1,$2,'hash') ON CONFLICT DO NOTHING")
+            .bind(pessoa)
+            .bind(banco::valor_legado(pessoa))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,cargo_id) VALUES (9951,9941,9901,NULL,9961) ON CONFLICT DO NOTHING")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[cfg(test)]
+mod testes_hash_segredo_unico {
+    use super::hash_segredo_unico;
+    use std::collections::HashSet;
+
+    // Feliz: threads disputando o relógio não geram hash repetido (a chave do pedido é UNIQUE).
+    #[test]
+    fn hashes_de_threads_paralelas_sao_todos_distintos() {
+        let lotes: Vec<Vec<String>> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| (0..2000).map(|_| hash_segredo_unico()).collect::<Vec<_>>())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        let todos: HashSet<String> = lotes.iter().flatten().cloned().collect();
+        assert_eq!(todos.len(), 8 * 2000);
+    }
+
+    // Infeliz: o hash tem forma de SHA-256 (64 hex minúsculos), não o texto cru do segredo.
+    #[test]
+    fn hash_tem_forma_sha256_hex() {
+        let h = hash_segredo_unico();
+        assert_eq!(h.len(), 64);
+        assert!(
+            h.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+    }
 }
 
 #[cfg(test)]

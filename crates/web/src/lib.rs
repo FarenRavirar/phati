@@ -1,16 +1,27 @@
 pub mod busca;
+mod cargos;
 pub mod catalogo;
+mod concessoes;
 pub mod contrato;
+mod convidar;
+mod convite_opcoes;
+mod convites_enviados;
+mod criar_empresa;
 pub mod envio;
 mod esqueci;
 mod estatico;
 pub mod fazenda;
 pub mod log_global;
 pub mod login;
+mod pessoas;
+mod pessoas_redefinir;
 pub mod raster;
 mod redefinicao;
 mod redefinir;
+mod responder_convite;
 pub mod subarea;
+mod territorio_escrita;
+mod trocar_senha;
 
 use async_trait::async_trait;
 use axum::{
@@ -20,7 +31,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use axum_tower_sessions_csrf::{TOKEN_HEADER, get_or_create_token};
 use banco::ChaveCpf;
@@ -37,6 +48,8 @@ use tower_sessions_sqlx_store::PostgresStore;
 
 pub(crate) const SESSAO_PESSOA: &str = "pessoa_id";
 const SESSAO_ENTRADA: &str = "entrada_em";
+/// Pessoa com senha temporária vigente: a sessão só passa pela troca. Vem do banco a cada carga (`ArmazemSessao::load`).
+pub(crate) const SESSAO_DEVE_TROCAR: &str = "deve_trocar_senha";
 const LIMITE_CORPO: u64 = 64 * 1024;
 // Busca de 100 caracteres escapada em percent-encoding cabe em 1200 bytes; 2048 cobre o path_and_query apoiado.
 const LIMITE_DESTINO: usize = 2048;
@@ -137,6 +150,15 @@ const ROTAS_IDENTIDADE: &[&str] = &[
     "/redefinir-senha/confirmar",
     "/sair",
     "/painel",
+    "/trocar-senha",
+    "/empresas",
+    "/empresas/pode-criar",
+    "/convites",
+    "/convites-enviados",
+    "/pessoas",
+    "/cargos",
+    "/permissoes-cargo",
+    "/categorias-dado",
 ];
 
 /// Caminho canônico para a comparação: sem barra final e sem `/index.html` de uma pasta (`/esqueci-senha/` e
@@ -247,7 +269,15 @@ mod testes_no_store_de_identidade {
 
 /// Rota de identidade pela forma canônica do caminho (uma só checagem, usada pelas duas camadas de `no-store`).
 fn e_rota_de_identidade(uri: &axum::http::Uri) -> bool {
-    ROTAS_IDENTIDADE.contains(&caminho_de_identidade(&caminho_canonico(uri.path())))
+    let canonico = caminho_canonico(uri.path());
+    let caminho = caminho_de_identidade(&canonico);
+    // Todas as rotas de convite são de identidade, inclusive o id que não é número (que responde 404).
+    caminho.starts_with("/convites/")
+        || caminho.starts_with("/convites-enviados/")
+        || caminho.starts_with("/cargos/")
+        || caminho.starts_with("/categorias-dado/")
+        || caminho.starts_with("/pessoas/")
+        || ROTAS_IDENTIDADE.contains(&caminho)
 }
 
 /// Camada mais interna do roteador (depois das rotas e do fallback do build): sobrescreve o cabeçalho de cache das
@@ -397,7 +427,7 @@ impl SessionStore for ArmazemSessao {
     }
 
     async fn load(&self, session_id: &Id) -> session_store::Result<Option<Record>> {
-        let Some(registro) = self.store.load(session_id).await? else {
+        let Some(mut registro) = self.store.load(session_id).await? else {
             return Ok(None);
         };
         // Troca de senha depois do login derruba a sessão anterior (Django `definir_senha`, `_encerrar_credenciais_antigas`).
@@ -409,19 +439,29 @@ impl SessionStore for ArmazemSessao {
             .data
             .get(SESSAO_ENTRADA)
             .and_then(|valor| serde_json::from_value::<OffsetDateTime>(valor.clone()).ok());
+        let mut deve_trocar = false;
         if let (Some(pessoa), Some(entrada)) = (pessoa, entrada) {
-            let trocada: Option<f64> = sqlx::query_scalar(
-                "SELECT EXTRACT(EPOCH FROM senha_alterada_em)::float8 FROM app.pessoa WHERE id = $1",
+            // A flag vem do banco a cada carga (spec 021 F3): a troca que a zera vale na próxima requisição.
+            let linha: Option<(Option<f64>, bool)> = sqlx::query_as(
+                "SELECT EXTRACT(EPOCH FROM senha_alterada_em)::float8, deve_trocar_senha FROM app.pessoa WHERE id = $1",
             )
             .bind(pessoa)
             .fetch_optional(&self.pool)
             .await
-            .map_err(|erro| session_store::Error::Backend(erro.to_string()))?
-            .flatten();
+            .map_err(|erro| session_store::Error::Backend(erro.to_string()))?;
+            let (trocada, trocar) = linha.unwrap_or((None, false));
             let entrada_em = entrada.unix_timestamp_nanos() as f64 / 1e9;
             if trocada.is_some_and(|momento| momento > entrada_em) {
                 return Ok(None);
             }
+            deve_trocar = trocar;
+        }
+        if deve_trocar {
+            registro
+                .data
+                .insert(SESSAO_DEVE_TROCAR.to_owned(), serde_json::Value::Bool(true));
+        } else {
+            registro.data.remove(SESSAO_DEVE_TROCAR);
         }
         Ok(Some(registro))
     }
@@ -620,9 +660,164 @@ pub fn roteador_com_envio(
             post(redefinir::post_confirmar),
         )
         .route("/painel", get(painel))
+        .route(
+            "/trocar-senha",
+            get(trocar_senha::get_trocar).post(trocar_senha::post_trocar),
+        )
+        .route(
+            "/trocar-senha/",
+            get(trocar_senha::get_trocar).post(trocar_senha::post_trocar),
+        )
         .route("/sair", post(sair))
+        .route(
+            "/empresa/{empresa_id}/pessoas/{pessoa_id}/redefinir-senha",
+            post(pessoas_redefinir::redefinir_senha),
+        )
+        .route("/empresas", post(criar_empresa::criar))
+        .route("/empresas/pode-criar", get(criar_empresa::pode_criar))
+        .route(
+            "/empresa/{empresa_id}/renomear",
+            post(territorio_escrita::renomear_empresa),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazendas",
+            post(territorio_escrita::criar_fazenda),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/renomear",
+            post(territorio_escrita::renomear_fazenda),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/sub-areas",
+            post(territorio_escrita::criar_sub_area),
+        )
+        .route(
+            "/sub-area/{sub_area_id}/renomear",
+            post(territorio_escrita::renomear_sub_area),
+        )
+        .route(
+            "/empresa/{empresa_id}/cartorios",
+            get(territorio_escrita::listar_cartorios).post(territorio_escrita::cadastrar_cartorio),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/matriculas",
+            post(territorio_escrita::lancar_matricula),
+        )
+        .route(
+            "/matricula/{matricula_id}/pode-aprovar",
+            get(territorio_escrita::pode_aprovar),
+        )
+        .route(
+            "/matricula/{matricula_id}/versoes",
+            post(territorio_escrita::ajustar_perimetro),
+        )
+        .route(
+            "/matricula/{matricula_id}/vigencia",
+            post(territorio_escrita::tornar_vigente),
+        )
+        .route(
+            "/convites",
+            get(responder_convite::listar).post(convidar::convidar),
+        )
+        .route(
+            "/convites/{convite_id}/aceitar",
+            post(responder_convite::aceitar),
+        )
+        .route(
+            "/convites/{convite_id}/recusar",
+            post(responder_convite::recusar),
+        )
+        .route(
+            "/cargos",
+            get(cargos::listar_cargos).post(cargos::criar_cargo),
+        )
+        .route("/cargos/{cargo_id}", get(cargos::detalhar_cargo))
+        .route("/cargos/{cargo_id}/alterar", post(cargos::alterar_cargo))
+        .route("/permissoes-cargo", get(cargos::catalogo_permissoes))
+        .route(
+            "/categorias-dado",
+            get(cargos::listar_categorias).post(cargos::criar_categoria),
+        )
+        .route(
+            "/categorias-dado/{categoria_id}/renomear",
+            post(cargos::renomear_categoria),
+        )
+        .route(
+            "/categorias-dado/{categoria_id}/arquivar",
+            post(cargos::arquivar_categoria),
+        )
+        .route(
+            "/categorias-dado/{categoria_id}/desarquivar",
+            post(cargos::desarquivar_categoria),
+        )
+        .route("/pessoas", get(pessoas::listar))
+        .route("/pessoas/", get(pessoas::listar))
+        .route("/pessoas/convidar", get(pagina_convidar))
+        .route("/pessoas/convidar/", get(pagina_convidar))
+        .route("/pessoas/convites", get(pagina_convites))
+        .route("/pessoas/convites/", get(pagina_convites))
+        .route("/empresas/nova", get(pagina_empresa_nova))
+        .route("/empresas/nova/", get(pagina_empresa_nova))
+        .route(
+            "/pessoas/{pessoa_id}/concessoes",
+            post(concessoes::conceder),
+        )
+        .route(
+            "/pessoas/{pessoa_id}/concessoes/{concessao_id}/revogar",
+            get(concessoes::confirmar_revogacao).post(concessoes::revogar),
+        )
+        .route("/convites/opcoes", get(convite_opcoes::opcoes))
+        .route("/convites-enviados", get(convites_enviados::listar))
+        .route(
+            "/convites-enviados/{convite_id}",
+            delete(convites_enviados::cancelar),
+        )
+        .route(
+            "/convites-enviados/{convite_id}/reenviar",
+            post(convites_enviados::reenviar),
+        )
         .route("/fazendas", get(catalogo::listar_fazendas))
         .route("/escopo", get(catalogo::escopo))
+        .route("/empresa/{empresa_id}/cargos", get(pagina_gestao))
+        .route("/empresa/{empresa_id}/cargos/", get(pagina_gestao))
+        .route(
+            "/empresa/{empresa_id}/categorias-de-dado",
+            get(pagina_gestao),
+        )
+        // Páginas SPA de território (spec 022, Fase 7) e camadas pendentes (spec 023): mesma casca e barreira de sessão.
+        .route("/lista-fazendas", get(pagina_gestao))
+        .route("/empresa/{empresa_id}/editar", get(pagina_gestao))
+        .route("/empresa/{empresa_id}/nova-fazenda", get(pagina_gestao))
+        .route("/empresa/{empresa_id}/novo-cartorio", get(pagina_gestao))
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/renomear",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/nova-sub-area",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/lancar-matricula",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/camadas-pendentes",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/sub-area/{sub_area_id}/renomear",
+            get(pagina_gestao),
+        )
+        .route("/matricula/{matricula_id}/ajustar", get(pagina_gestao))
+        .route(
+            "/matricula/{matricula_id}/tornar-vigente",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/categorias-de-dado/",
+            get(pagina_gestao),
+        )
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}",
             get(fazenda::pagina),
@@ -642,6 +837,10 @@ pub fn roteador_com_envio(
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/catalogo",
             get(catalogo::catalogo_da_fazenda),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/pendencias-camadas",
+            get(catalogo::pendencias_de_camadas),
         )
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/arvore",
@@ -686,12 +885,67 @@ pub fn roteador_com_envio(
             estado.clone(),
             proteger_mutacao,
         ))
+        // Dentro de `cabecalhos` (a recusa da troca, 403 ou redirecionamento, sai com a política CSP) e da sessão
+        // (lê a flag). Uma só barreira da troca.
+        .layer(middleware::from_fn(bloquear_troca_obrigatoria))
         .layer(middleware::from_fn_with_state(estado, cabecalhos))
         .layer(DefaultBodyLimit::max(LIMITE_CORPO as usize))
         .layer(sessoes)
         // Mais externa: pega o que sai fora do roteador (erro da sessão no banco, por exemplo), sem cabeçalho de cache.
         // Não sobrescreve o que já tem: a página "Formulário vencido" segue `private, no-cache` (paginas_erro.rs).
         .layer(middleware::from_fn(no_store_sem_cabecalho_em_identidade))
+}
+
+/// Caminhos que a pessoa com senha temporária ainda alcança (Django `exige_entrada` e `_ROTAS_DA_TROCA`): a troca, a
+/// saída, o login e a saúde, e as páginas públicas de redefinição (esqueci e redefinir, com a confirmação), que o Django
+/// nunca barra (`paginas_autenticadas.py:70-95`; spec 021 T3.2). Os arquivos do build (`/_app/`) também passam, por serem
+/// estáticos sem dado. A rota de Administrador que redefine senha de outra pessoa não está aqui: segue barrada.
+const CAMINHOS_DA_TROCA: [&str; 7] = [
+    "/trocar-senha",
+    "/sair",
+    "/entrar",
+    "/saude",
+    "/esqueci-senha",
+    "/redefinir-senha",
+    "/redefinir-senha/confirmar",
+];
+
+/// Barreira única da troca obrigatória (spec 021 F3): com a flag da sessão, só passam os caminhos de `CAMINHOS_DA_TROCA`
+/// e os arquivos do build. O resto responde 403 em pedido de JSON ou de escrita, e manda GET de página para a troca.
+async fn bloquear_troca_obrigatoria(session: Session, request: Request, next: Next) -> Response {
+    let deve_trocar = match flag_da_troca(session.get::<bool>(SESSAO_DEVE_TROCAR).await) {
+        Ok(deve) => deve,
+        Err(resposta) => return resposta,
+    };
+    if !deve_trocar {
+        return next.run(request).await;
+    }
+    let canonico = caminho_canonico(request.uri().path());
+    let pagina = caminho_de_identidade(&canonico);
+    let leitura = matches!(request.method(), &Method::GET | &Method::HEAD);
+    let estatico = leitura
+        && canonico.starts_with("/_app/")
+        && !canonico.split('/').any(|parte| parte == "..");
+    if CAMINHOS_DA_TROCA.contains(&pagina) || estatico {
+        return next.run(request).await;
+    }
+    if !leitura || pede_json(request.headers()) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "detalhe": "troca_de_senha_obrigatoria" })),
+        )
+            .into_response();
+    }
+    let destino = request
+        .uri()
+        .path_and_query()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "/".to_owned());
+    Redirect::to(&format!(
+        "/trocar-senha?proximo={}",
+        percent_encode(&destino)
+    ))
+    .into_response()
 }
 
 async fn no_store_sem_cabecalho_em_identidade(request: Request, next: Next) -> Response {
@@ -757,6 +1011,62 @@ async fn inicio(State(estado): State<EstadoWeb>, session: Session) -> Response {
     casca_do_build(&estado, "/inicio/index.html").await
 }
 
+/// Páginas SPA autenticadas: o servidor só entrega a casca depois de validar a sessão. A rota com barra final também
+/// entra (`trailingSlash = always` do SvelteKit); o `servir` direto desses HTML continua bloqueado (`estatico.rs`).
+async fn pagina_do_build(
+    estado: &EstadoWeb,
+    uri: &Uri,
+    session: &Session,
+    caminho: &str,
+) -> Response {
+    if !sessao_valida(session).await {
+        let destino = uri
+            .path_and_query()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "/painel".to_owned());
+        return Redirect::to(&format!(
+            "/entrar?aviso=sessao_expirada&proximo={}",
+            percent_encode(&destino_interna(&destino))
+        ))
+        .into_response();
+    }
+    casca_do_build(estado, caminho).await
+}
+
+/// Páginas de gestão são rotas SPA: o servidor só entrega a casca depois de validar a sessão. As APIs da tela
+/// verificam novamente a permissão efetiva antes de devolver ou alterar dados.
+async fn pagina_gestao(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    pagina_do_build(&estado, &uri, &session, "/spa.html").await
+}
+
+async fn pagina_convidar(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    pagina_do_build(&estado, &uri, &session, "/pessoas/convidar/index.html").await
+}
+
+async fn pagina_convites(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    pagina_do_build(&estado, &uri, &session, "/pessoas/convites/index.html").await
+}
+
+async fn pagina_empresa_nova(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    pagina_do_build(&estado, &uri, &session, "/empresas/nova/index.html").await
+}
+
 async fn entrar_post(
     State(estado): State<EstadoWeb>,
     session: Session,
@@ -787,7 +1097,10 @@ async fn entrar_post(
         }
     };
     match resultado {
-        ResultadoLogin::Sucesso { pessoa_id } => {
+        ResultadoLogin::Sucesso {
+            pessoa_id,
+            deve_trocar,
+        } => {
             if session.cycle_id().await.is_err()
                 || session.insert(SESSAO_PESSOA, pessoa_id).await.is_err()
                 || session.insert(SESSAO_ENTRADA, entrada_em).await.is_err()
@@ -795,6 +1108,12 @@ async fn entrar_post(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             let destino = destino_interna(&entrada.destino);
+            // Senha temporária vigente: o login leva à troca, com o destino guardado em `proximo` (Django `entrar`).
+            let destino = if deve_trocar {
+                format!("/trocar-senha?proximo={}", percent_encode(&destino))
+            } else {
+                destino
+            };
             if pede_json(&headers) {
                 return (
                     StatusCode::OK,
@@ -843,15 +1162,7 @@ fn logar_falha_login(headers: &axum::http::HeaderMap, erro: &login::ErroLogin) {
 
 async fn painel(OriginalUri(uri): OriginalUri, session: Session) -> Response {
     if !sessao_valida(&session).await {
-        let destino = uri
-            .path_and_query()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "/painel".to_owned());
-        return Redirect::to(&format!(
-            "/entrar?aviso=sessao_expirada&proximo={}",
-            percent_encode(&destino)
-        ))
-        .into_response();
+        return redirect_sem_sessao(&uri);
     }
     if !busca_valida(uri.query()) {
         return StatusCode::BAD_REQUEST.into_response();
@@ -909,6 +1220,19 @@ async fn sair(session: Session) -> Response {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     Redirect::to("/entrar").into_response()
+}
+
+/// Sem sessão, a página de identidade volta ao login com o caminho pedido em `proximo` (igual para painel e troca).
+pub(crate) fn redirect_sem_sessao(uri: &Uri) -> Response {
+    let destino = uri
+        .path_and_query()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "/painel".to_owned());
+    Redirect::to(&format!(
+        "/entrar?aviso=sessao_expirada&proximo={}",
+        percent_encode(&destino)
+    ))
+    .into_response()
 }
 
 pub(crate) async fn sessao_valida(session: &Session) -> bool {
@@ -1004,19 +1328,23 @@ async fn proteger_mutacao(
         &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
     ) && !rota_somente_leitura(request.uri().path())
     {
-        let Some(comprimento) = request.headers().get(header::CONTENT_LENGTH) else {
-            return StatusCode::LENGTH_REQUIRED.into_response();
-        };
-        let Ok(comprimento) = comprimento
-            .to_str()
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .ok_or(())
-        else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        if comprimento > LIMITE_CORPO {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        // DELETE sem corpo vem do navegador sem Content-Length: vale como corpo vazio. Origem e CSRF seguem exigidos.
+        match request.headers().get(header::CONTENT_LENGTH) {
+            None if *request.method() == Method::DELETE => {}
+            None => return StatusCode::LENGTH_REQUIRED.into_response(),
+            Some(comprimento) => {
+                let Ok(comprimento) = comprimento
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .ok_or(())
+                else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                if comprimento > LIMITE_CORPO {
+                    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                }
+            }
         }
         let Some(origem) = request
             .headers()
@@ -1522,5 +1850,28 @@ mod tests {
         for hostil in hostis {
             assert_eq!(id_url_valido(&hostil), None, "id hostil {hostil:?}");
         }
+    }
+}
+
+/// Flag da troca lida da sessão. Erro de leitura não libera a troca: 503 (fechado por padrão), nunca o caminho livre.
+fn flag_da_troca<E>(lida: Result<Option<bool>, E>) -> Result<bool, Response> {
+    match lida {
+        Ok(valor) => Ok(valor.unwrap_or(false)),
+        Err(_) => Err((StatusCode::SERVICE_UNAVAILABLE, "indisponivel").into_response()),
+    }
+}
+
+#[cfg(test)]
+mod flag_da_troca_testes {
+    use super::*;
+
+    // Sem flag ou flag falsa segue; flag verdadeira bloqueia; erro de sessão responde 503, sem liberar.
+    #[test]
+    fn erro_de_sessao_nega_com_503_e_a_flag_so_libera_quando_falsa_ou_ausente() {
+        assert!(matches!(flag_da_troca::<()>(Ok(None)), Ok(false)));
+        assert!(matches!(flag_da_troca::<()>(Ok(Some(false))), Ok(false)));
+        assert!(matches!(flag_da_troca::<()>(Ok(Some(true))), Ok(true)));
+        let negada = flag_da_troca::<&str>(Err("sessão ilegível")).unwrap_err();
+        assert_eq!(negada.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

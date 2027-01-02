@@ -1,26 +1,30 @@
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use banco::{ChaveCpf, aplicar_lock_timeout_local};
+use dominio::bloqueio::{bloqueio_vigente, registrar_falha};
 use dominio::cpf_normalizado;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-const MAX_BLOQUEIO: i64 = 15 * 60;
-const PRIMEIRO_BLOQUEIO: i64 = 30;
 const LIMITE_VERIFICACOES_SENHA: usize = 2;
 const HASH_DUMMY: &str = "$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs";
 
 // Argon2 é CPU-bound: roda fora do runtime async e com teto de tarefas simultâneas (docs.rs/tokio 1.54.2).
-static SEMAFORO_VERIFICACOES: LazyLock<Arc<Semaphore>> =
+pub(crate) static SEMAFORO_VERIFICACOES: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(LIMITE_VERIFICACOES_SENHA)));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultadoLogin {
-    Sucesso { pessoa_id: i64 },
+    /// `deve_trocar`: a pessoa entra com senha temporária vigente e a sessão só alcança a troca (spec 021 F3).
+    Sucesso {
+        pessoa_id: i64,
+        deve_trocar: bool,
+    },
     CredenciaisInvalidas,
-    ContaBloqueada { segundos: i64 },
+    ContaBloqueada {
+        segundos: i64,
+    },
     CpfInvalido,
 }
 
@@ -70,46 +74,31 @@ pub async fn autenticar(
     let permit = obter_permit(&SEMAFORO_VERIFICACOES).await?;
     let mut tx = pool.begin().await?;
     aplicar_lock_timeout_local(&mut tx).await?;
-    let pessoa = sqlx::query_as::<_, (i64, String, bool, i32, Option<i64>, bool)>(
-        "SELECT id, senha_hash, ativo, falhas_login, EXTRACT(EPOCH FROM (bloqueado_ate - now()))::bigint, deve_trocar_senha FROM app.pessoa WHERE cpf_busca = $1 FOR UPDATE",
+    let pessoa = sqlx::query_as::<_, (i64, String, bool, i32, Option<i64>, bool, bool)>(
+        "SELECT id, senha_hash, ativo, falhas_login, EXTRACT(EPOCH FROM (bloqueado_ate - now()))::bigint, deve_trocar_senha, senha_temporaria_ate IS NOT NULL AND senha_temporaria_ate > now() FROM app.pessoa WHERE cpf_busca = $1 FOR UPDATE",
     )
     .bind(&cpf_busca)
     .fetch_optional(&mut *tx)
     .await?;
-    let (id, hash, ativo, falhas, bloqueado_ate, deve_trocar) =
-        pessoa.unwrap_or((0, HASH_DUMMY.into(), false, 0, None, false));
+    let (id, hash, ativo, falhas, bloqueado_ate, deve_trocar, temporaria_vigente) =
+        pessoa.unwrap_or((0, HASH_DUMMY.into(), false, 0, None, false, false));
     let senha_correta =
         executar_bloqueante(permit, move || verificar_senha(&hash, &senha)).await??;
-    if id != 0 && bloqueado_ate.is_some_and(|segundos| segundos > 0) {
-        return Ok(ResultadoLogin::ContaBloqueada {
-            segundos: bloqueado_ate.unwrap().max(1),
-        });
+    // Regra de bloqueio em `dominio::bloqueio` (espelha login.py:62); aqui só se lê a conta.
+    if let Some(segundos) = bloqueio_vigente(bloqueado_ate) {
+        return Ok(ResultadoLogin::ContaBloqueada { segundos });
     }
     if id == 0 || !ativo || !senha_correta {
         if id != 0 {
-            let novas_falhas = falhas.saturating_add(1);
-            sqlx::query("UPDATE app.pessoa SET falhas_login = $1, bloqueado_ate = CASE WHEN $1 >= 5 THEN now() + make_interval(secs => $2) ELSE NULL END WHERE id = $3")
-                .bind(novas_falhas)
-                .bind(duracao_bloqueio(novas_falhas))
-                .bind(id)
-                .execute(&mut *tx).await?;
-            registrar_auditoria(&mut tx, Some(id), AcaoAuditoria::LoginFalha, None).await?;
-            if novas_falhas >= 5 {
-                registrar_auditoria(
-                    &mut tx,
-                    Some(id),
-                    AcaoAuditoria::ContaBloqueada,
-                    Some(duracao_bloqueio(novas_falhas)),
-                )
-                .await?;
-            }
+            registrar_falha_de_senha(&mut tx, id, falhas).await?;
         }
         tx.commit().await?;
         return Ok(ResultadoLogin::CredenciaisInvalidas);
     }
-    // Senha temporária: o login Rust ainda não tem a tela de troca. Quem deve trocar é recusado com a mesma
-    // resposta da credencial inválida (falha fechada); não conta como falha nem consome a senha.
-    if deve_trocar {
+    // Senha temporária (Django `deve_trocar_senha`): vencida ou sem prazo, recusa com a resposta genérica e sem contar
+    // falha. Vigente, entra só para a troca (o middleware da sessão barra o resto). Não consome a senha temporária,
+    // como o web do Django (`consumir=False`); a troca é que grava a senha nova.
+    if deve_trocar && !temporaria_vigente {
         tx.commit().await?;
         return Ok(ResultadoLogin::CredenciaisInvalidas);
     }
@@ -119,16 +108,52 @@ pub async fn autenticar(
         .await?;
     registrar_auditoria(&mut tx, Some(id), AcaoAuditoria::LoginSucesso, None).await?;
     tx.commit().await?;
-    Ok(ResultadoLogin::Sucesso { pessoa_id: id })
+    Ok(ResultadoLogin::Sucesso {
+        pessoa_id: id,
+        deve_trocar,
+    })
 }
 
-async fn obter_permit(semaforo: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, ErroLogin> {
+/// Conta uma senha errada: grava falhas e bloqueio, a `login_falha` e, ao atingir o limite, a `conta_bloqueada`, tudo
+/// na transação do chamador. Login e troca de senha usam esta regra só (`dominio::bloqueio`). O chamador faz o commit
+/// antes de devolver a recusa, senão o rollback desfaz a contagem.
+pub(crate) async fn registrar_falha_de_senha(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    falhas: i32,
+) -> Result<(), ErroLogin> {
+    let registro = registrar_falha(falhas);
+    sqlx::query("UPDATE app.pessoa SET falhas_login = $1, bloqueado_ate = CASE WHEN $2 > 0 THEN now() + make_interval(secs => $2) ELSE NULL END WHERE id = $3")
+        .bind(registro.falhas)
+        .bind(registro.segundos_de_bloqueio)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    registrar_auditoria(tx, Some(id), AcaoAuditoria::LoginFalha, None).await?;
+    if registro.bloqueou() {
+        registrar_auditoria(
+            tx,
+            Some(id),
+            AcaoAuditoria::ContaBloqueada,
+            Some(registro.segundos_de_bloqueio),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn obter_permit(
+    semaforo: &Arc<Semaphore>,
+) -> Result<OwnedSemaphorePermit, ErroLogin> {
     semaforo.clone().acquire_owned().await.map_err(|erro| {
         ErroLogin::Verificacao(format!("semáforo de verificação indisponível: {erro}"))
     })
 }
 
-async fn executar_bloqueante<F, T>(_permit: OwnedSemaphorePermit, tarefa: F) -> Result<T, ErroLogin>
+pub(crate) async fn executar_bloqueante<F, T>(
+    _permit: OwnedSemaphorePermit,
+    tarefa: F,
+) -> Result<T, ErroLogin>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
@@ -138,25 +163,27 @@ where
         .map_err(ErroLogin::Tarefa)
 }
 
-fn verificar_senha(hash: &str, senha: &str) -> Result<bool, ErroLogin> {
-    let Ok(hash) = PasswordHash::new(hash) else {
-        // Hash legado inválido não transforma uma tentativa em erro 500.
-        return Ok(false);
-    };
-    match Argon2::default().verify_password(senha.as_bytes(), &hash) {
-        Ok(()) => Ok(true),
-        Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
-        Err(erro) => Err(ErroLogin::Verificacao(erro.to_string())),
+// Hash vazio (conta sem senha) ou inválido gasta o mesmo Argon2 do dummy; o login Django faz igual (login.py:57-60).
+fn hash_a_verificar(hash: &str) -> &str {
+    if PasswordHash::new(hash).is_ok() {
+        hash
+    } else {
+        HASH_DUMMY
     }
 }
 
-fn duracao_bloqueio(falhas: i32) -> i64 {
-    if falhas < 5 {
-        return 0;
-    }
-    PRIMEIRO_BLOQUEIO
-        .saturating_mul(2_i64.saturating_pow((falhas - 5) as u32))
-        .min(MAX_BLOQUEIO)
+pub(crate) fn verificar_senha(hash: &str, senha: &str) -> Result<bool, ErroLogin> {
+    // Hash legado inválido não transforma uma tentativa em erro 500: recusa sem confirmar.
+    let utilizavel = PasswordHash::new(hash).is_ok();
+    let Ok(parseado) = PasswordHash::new(hash_a_verificar(hash)) else {
+        return Ok(false);
+    };
+    let confere = match Argon2::default().verify_password(senha.as_bytes(), &parseado) {
+        Ok(()) => true,
+        Err(argon2::password_hash::Error::PasswordInvalid) => false,
+        Err(erro) => return Err(ErroLogin::Verificacao(erro.to_string())),
+    };
+    Ok(utilizavel && confere)
 }
 
 pub async fn registrar_auditoria(
@@ -179,7 +206,30 @@ pub async fn registrar_auditoria(
             }
         }
     }
-    banco::registrar_auditoria(tx, pessoa, acao.nome(), detalhes).await?;
+    if let (AcaoAuditoria::ContaBloqueada, Some(id)) = (acao, pessoa) {
+        // Django `conta_bloqueada` (login.py:38): sem ator, alvo é a própria pessoa, com a empresa de origem dela.
+        let empresa_id: Option<i64> =
+            sqlx::query_scalar("SELECT empresa_origem_id FROM app.pessoa WHERE id = $1")
+                .bind(id)
+                .fetch_one(&mut **tx)
+                .await?;
+        banco::registrar_auditoria_com_alvo(
+            tx,
+            None,
+            acao.nome(),
+            detalhes,
+            banco::AlvoAuditoria {
+                tipo: "Pessoa",
+                id,
+                empresa_id,
+                fazenda_id: None,
+                sub_area_id: None,
+            },
+        )
+        .await?;
+    } else {
+        banco::registrar_auditoria(tx, pessoa, acao.nome(), detalhes).await?;
+    }
     Ok(())
 }
 
@@ -192,29 +242,11 @@ pub fn redigir_log(campos: &[(&str, &str)]) -> String {
         .join(" ")
 }
 
-pub fn duracao_bloqueio_publica(falhas: i32) -> Duration {
-    Duration::from_secs(duracao_bloqueio(falhas) as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn bloqueio_cresce_e_tem_teto() {
-        assert_eq!(duracao_bloqueio(4), 0);
-        assert_eq!(duracao_bloqueio(5), 30);
-        assert_eq!(duracao_bloqueio(6), 60);
-        assert_eq!(duracao_bloqueio(20), 900);
-    }
-
-    #[test]
-    fn duracao_publica_antes_do_limiar_no_primeiro_bloqueio_e_no_teto() {
-        assert_eq!(duracao_bloqueio_publica(4), Duration::from_secs(0));
-        assert_eq!(duracao_bloqueio_publica(5), Duration::from_secs(30));
-        assert_eq!(duracao_bloqueio_publica(20), Duration::from_secs(900));
-    }
+    use std::time::Duration;
 
     #[test]
     fn log_redige_campos_sensiveis() {
@@ -232,6 +264,20 @@ mod tests {
         assert!(verificar_senha(HASH_DUMMY, "senha-correta").unwrap());
         assert!(HASH_DUMMY.contains("m=19456,t=2,p=1"));
         assert!(!verificar_senha(HASH_DUMMY, "senha-errada").unwrap());
+    }
+
+    #[test]
+    fn hash_vazio_ou_invalido_e_trocado_pelo_dummy_antes_de_verificar() {
+        // Sem hash utilizável, o Argon2 roda contra o dummy, como o Django (login.py:57-60).
+        assert_eq!(hash_a_verificar(""), HASH_DUMMY);
+        assert_eq!(hash_a_verificar("hash-lixo"), HASH_DUMMY);
+        assert_eq!(hash_a_verificar(HASH_DUMMY), HASH_DUMMY);
+    }
+
+    #[test]
+    fn hash_vazio_recusa_qualquer_senha() {
+        assert!(!verificar_senha("", "senha-correta").unwrap());
+        assert!(!verificar_senha("hash-lixo", "senha-correta").unwrap());
     }
 
     #[test]

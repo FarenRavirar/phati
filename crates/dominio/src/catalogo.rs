@@ -161,6 +161,52 @@ pub fn alerta_visivel(visibilidade: &str, autor_envio_pessoa_id: i64, pessoa_id:
     }
 }
 
+/// Valores fechados de geometria das camadas esperadas (servidor/catalogo/models.py GEOMETRIAS).
+pub const GEOMETRIAS_CONHECIDAS: [&str; 4] = ["ponto", "linha", "poligono", "raster"];
+
+/// Valores fechados de obrigatoriedade (servidor/catalogo/models.py OBRIGATORIEDADES).
+pub fn obrigatoriedade_conhecida(valor: &str) -> bool {
+    matches!(valor, "obrigatoria" | "opcional" | "quando_aplicavel")
+}
+
+/// Lista de geometrias aceitas: não vazia e só valores conhecidos.
+pub fn geometrias_conhecidas(geometrias: &[String]) -> bool {
+    !geometrias.is_empty()
+        && geometrias
+            .iter()
+            .all(|geometria| GEOMETRIAS_CONHECIDAS.contains(&geometria.as_str()))
+}
+
+/// Regra da camada esperada (spec 024 R2) no servidor/domínio, sem CHECK em coluna de tabela existente (spec 009 R4 e R5).
+pub fn camada_esperada_valida(geometrias: &[String], obrigatoriedade: &str) -> bool {
+    geometrias_conhecidas(geometrias) && obrigatoriedade_conhecida(obrigatoriedade)
+}
+
+/// Nome de estudo único entre os ativos da fazenda, sem diferenciar maiúscula (spec 024 R5), no servidor/domínio:
+/// migração aditiva não cria índice único novo em tabela existente (spec 009 R4 e R5).
+pub fn nome_de_estudo_disponivel(nome: &str, ativos_na_fazenda: &[String]) -> bool {
+    let normalizado = nome.trim().to_lowercase();
+    !normalizado.is_empty()
+        && !ativos_na_fazenda
+            .iter()
+            .any(|outro| outro.trim().to_lowercase() == normalizado)
+}
+
+/// Número de versão único por camada (spec 023 R6), no servidor/domínio sem índice único novo em tabela existente:
+/// None (versão antiga sem número) nunca conflita; Some precisa ser positivo e ainda não usado na mesma camada.
+pub fn numero_de_versao_disponivel(numero: Option<i32>, usados_na_camada: &[i32]) -> bool {
+    match numero {
+        None => true,
+        Some(valor) => valor >= 1 && !usados_na_camada.contains(&valor),
+    }
+}
+
+/// Regra do envio de camada (spec 014 R7; spec 024 R7): camada informada exige camada esperada.
+/// Validada no servidor, não por CHECK na 0029: `app.envio_camada` já existe e migração aditiva não estreita tabela.
+pub fn camada_do_envio_valida(camada_id: Option<i64>, camada_esperada_id: Option<i64>) -> bool {
+    camada_id.is_none() || camada_esperada_id.is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +353,49 @@ mod tests {
         assert!(alerta_visivel("detalhe_tecnico", 7, 7));
         assert!(!alerta_visivel("detalhe_tecnico", 7, 9));
         assert!(!alerta_visivel("desconhecida", 7, 7));
+    }
+
+    #[test]
+    fn envio_com_camada_exige_camada_esperada() {
+        assert!(!camada_do_envio_valida(Some(42), None));
+        assert!(camada_do_envio_valida(None, None));
+        assert!(camada_do_envio_valida(None, Some(7)));
+        assert!(camada_do_envio_valida(Some(42), Some(7)));
+    }
+
+    #[test]
+    fn camada_esperada_recusa_geometria_e_obrigatoriedade_fora_da_lista() {
+        let validas = vec!["ponto".to_owned(), "raster".to_owned()];
+        assert!(camada_esperada_valida(&validas, "quando_aplicavel"));
+        assert!(camada_esperada_valida(&validas, "obrigatoria"));
+        for (geometrias, obrigatoriedade) in [
+            (vec!["ponto".to_owned(), "xyz".to_owned()], "obrigatoria"),
+            (vec![], "obrigatoria"),
+            (vec!["ponto".to_owned()], "talvez"),
+        ] {
+            assert!(
+                !camada_esperada_valida(&geometrias, obrigatoriedade),
+                "devia recusar {geometrias:?} / {obrigatoriedade}"
+            );
+        }
+    }
+
+    #[test]
+    fn nome_de_estudo_unico_sem_caixa_entre_ativos_da_fazenda() {
+        let ativos = vec!["Estudo Sintetico".to_owned(), "Outro".to_owned()];
+        assert!(!nome_de_estudo_disponivel("estudo sintetico", &ativos));
+        assert!(!nome_de_estudo_disponivel(" ESTUDO SINTETICO ", &ativos));
+        assert!(nome_de_estudo_disponivel("Estudo Novo", &ativos));
+        assert!(!nome_de_estudo_disponivel("", &ativos));
+        assert!(!nome_de_estudo_disponivel("   ", &ativos));
+    }
+
+    #[test]
+    fn numero_de_versao_unico_por_camada_sem_conflito_para_ausente() {
+        assert!(numero_de_versao_disponivel(None, &[1, 2]));
+        assert!(numero_de_versao_disponivel(Some(3), &[1, 2]));
+        assert!(!numero_de_versao_disponivel(Some(1), &[1, 2]));
+        assert!(!numero_de_versao_disponivel(Some(0), &[1, 2]));
+        assert!(numero_de_versao_disponivel(Some(1), &[2]));
     }
 }

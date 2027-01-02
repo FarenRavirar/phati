@@ -3,6 +3,7 @@
 #[path = "../../../banco/tests/common.rs"]
 pub mod banco_apoio;
 pub mod busca;
+pub mod convite;
 pub mod raster;
 pub mod smtp;
 
@@ -19,13 +20,9 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use banco::migrar;
 use std::{
     io::Write,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
@@ -56,7 +53,6 @@ impl Write for Coletor {
     }
 }
 
-static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
 pub const CPF_SINTETICO: &str = "52998224725";
 // Mesma senha do hash da semente sintética (banco/seed); a errada serve para o caminho infeliz.
 pub const SENHA_SINTETICA: &str = "senha-correta";
@@ -64,25 +60,19 @@ pub const SENHA_ERRADA_SINTETICA: &str = "senha-errada";
 
 /// Corpo do POST de login com o CPF sintético. O nome do campo sai de `campo`, não de texto literal.
 pub fn corpo_login(senha: &str, destino_codificado: &str) -> String {
+    corpo_login_com_cpf(CPF_SINTETICO, senha, destino_codificado)
+}
+
+/// Como `corpo_login`, com o CPF do chamador (caso de CPF ausente ou de outra pessoa).
+pub fn corpo_login_com_cpf(cpf: &str, senha: &str, destino_codificado: &str) -> String {
     format!(
-        "cpf={CPF_SINTETICO}&{campo}={senha}&destino={destino_codificado}",
+        "cpf={cpf}&{campo}={senha}&destino={destino_codificado}",
         campo = "senha"
     )
 }
 
 async fn banco_migrado(prefixo: &str) -> (sqlx::PgPool, String, String) {
-    let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
-    let nome = format!(
-        "{prefixo}_{}_{}",
-        std::process::id(),
-        SEQUENCIA.fetch_add(1, Ordering::Relaxed)
-    );
-    banco_apoio::criar_banco(&base, &nome).await;
-    let url = url_com_banco(&base, &nome);
-    let pool = banco::conectar(&url).await.unwrap();
-    migrar(&pool).await.unwrap();
-    banco_apoio::avancar_sequencias_de_teste(&pool).await;
-    (pool, base, nome)
+    banco_apoio::banco_isolado(prefixo).await
 }
 
 pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
@@ -178,9 +168,8 @@ const FIXTURE_CATALOGO_SQL: &str = r#"
             (43, 10, 'Usuario Sintetico', 1, 'usuario'),
             (44, 10, 'Sem Ver Sintetico', 2, 'tecnico'),
             (45, 11, 'Administrador Outra Sintetico', 4, 'administrador');
-        INSERT INTO app.permissao (id, chave) VALUES (50, 'ver');
         INSERT INTO app.cargo_permissao (cargo_id, permissao_id) VALUES
-            (40, 50), (41, 50), (42, 50), (43, 50), (45, 50);
+            (40, 1), (41, 1), (42, 1), (43, 1), (45, 1);
         INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id) VALUES
             (60, 30, 10, 20, NULL, 40), (61, 31, 10, 20, NULL, 41),
             (62, 32, 10, 20, NULL, 42), (63, 33, 10, 20, NULL, 43),
@@ -189,7 +178,7 @@ const FIXTURE_CATALOGO_SQL: &str = r#"
         INSERT INTO app.concessao_categoria (concessao_id, categoria) VALUES (62, 'pesquisa'), (64, 'pesquisa');
         INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel) VALUES
             (100, 10, 20, NULL, 'Subarea Sintetica Raiz', 1), (101, 10, 20, 100, 'Subarea Sintetica Filha', 2),
-            (102, 10, 20, 101, 'Subarea Sintetica Neta', 3), (103, 10, 20, 102, 'Subarea Sintetica Quarta', 4),
+            (102, 10, 20, 101, 'Subarea Sintetica Neta', 3), (103, 10, 20, 101, 'Subarea Sintetica Sobrinha', 3),
             (104, 10, 21, NULL, 'Subarea Sintetica B', 1);
         INSERT INTO app.camada (id, empresa_id, fazenda_id, nome, ordem) VALUES
             (70, 10, 20, 'Camada Sintetica A', 1), (71, 10, 20, 'Camada Sintetica B', 2),
@@ -367,3 +356,6 @@ pub fn token_do_json(texto: &str) -> String {
     let valor: serde_json::Value = serde_json::from_str(texto).unwrap();
     valor["csrf_token"].as_str().unwrap().to_owned()
 }
+
+// Pessoa nova, cargo e contagem de CPF: as mesmas de `banco_apoio` (o mesmo arquivo de `crates/banco/tests/common.rs`).
+pub use banco_apoio::nova_pessoa;

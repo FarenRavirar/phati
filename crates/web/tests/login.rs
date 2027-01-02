@@ -38,7 +38,10 @@ async fn login_encontra_pessoa_por_cpf_busca_com_cpf_legado_removido() {
         )
         .await
         .unwrap(),
-        ResultadoLogin::Sucesso { pessoa_id: 7 }
+        ResultadoLogin::Sucesso {
+            pessoa_id: 7,
+            deve_trocar: false
+        }
     );
     assert_eq!(
         autenticar(
@@ -49,7 +52,10 @@ async fn login_encontra_pessoa_por_cpf_busca_com_cpf_legado_removido() {
         )
         .await
         .unwrap(),
-        ResultadoLogin::Sucesso { pessoa_id: 7 }
+        ResultadoLogin::Sucesso {
+            pessoa_id: 7,
+            deve_trocar: false
+        }
     );
     common::limpar(&base, &nome).await;
     pool.close().await;
@@ -119,53 +125,71 @@ async fn login_tem_resposta_igual_para_cpf_inexistente_e_senha_errada() {
     common::limpar(&base, &nome).await;
 }
 
+/// Segundos do último bloqueio gravado na auditoria da pessoa 7 (`conta_bloqueada`). Valor calculado no banco ao gravar,
+/// então independe de quanto tempo de parede passou entre a falha e a leitura.
+async fn ultimo_bloqueio_gravado(pool: &sqlx::PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT (detalhe->>'segundos')::bigint FROM app.evento_auditoria WHERE pessoa_id IS NULL AND alvo_tipo = 'Pessoa' AND alvo_id = 7 AND acao = 'conta_bloqueada' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// Tentativa de login da pessoa 7 (CPF sem máscara), para o teste de bloqueio.
+async fn tentar_pessoa_7(pool: &sqlx::PgPool, senha: &str) -> ResultadoLogin {
+    autenticar(pool, &common::chave_teste(), "52998224725", senha)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn cinco_falhas_bloqueiam_dobram_e_login_correto_zera() {
     let (pool, base, nome) = common::banco_isolado().await;
-    for _ in 0..4 {
+    for _ in 0..5 {
         assert_eq!(
-            autenticar(&pool, &common::chave_teste(), "52998224725", "errada")
-                .await
-                .unwrap(),
+            tentar_pessoa_7(&pool, "errada").await,
             ResultadoLogin::CredenciaisInvalidas
         );
     }
+    assert!(matches!(
+        tentar_pessoa_7(&pool, "senha-correta").await,
+        ResultadoLogin::ContaBloqueada { segundos } if segundos > 0
+    ));
+    // O intervalo gravado sai da auditoria (`segundos`), não do relógio de parede: a espera restante depende do tempo
+    // decorrido na máquina e não pode entrar na conta.
     assert_eq!(
-        autenticar(&pool, &common::chave_teste(), "52998224725", "errada")
-            .await
-            .unwrap(),
-        ResultadoLogin::CredenciaisInvalidas
-    );
-    assert!(
-        matches!(autenticar(&pool, &common::chave_teste(), "52998224725", "senha-correta").await.unwrap(), ResultadoLogin::ContaBloqueada { segundos } if segundos > 0)
+        ultimo_bloqueio_gravado(&pool).await,
+        30,
+        "primeiro bloqueio = base"
     );
     sqlx::query("UPDATE app.pessoa SET bloqueado_ate = NULL WHERE id = 7")
         .execute(&pool)
         .await
         .unwrap();
     assert_eq!(
-        autenticar(&pool, &common::chave_teste(), "52998224725", "errada")
-            .await
-            .unwrap(),
+        tentar_pessoa_7(&pool, "errada").await,
         ResultadoLogin::CredenciaisInvalidas
     );
-    assert!(
-        matches!(autenticar(&pool, &common::chave_teste(), "52998224725", "senha-correta").await.unwrap(), ResultadoLogin::ContaBloqueada { segundos } if segundos >= 59)
+    assert_eq!(
+        ultimo_bloqueio_gravado(&pool).await,
+        60,
+        "a segunda falha dobra o bloqueio para 60 s"
     );
+    assert!(matches!(
+        tentar_pessoa_7(&pool, "senha-correta").await,
+        ResultadoLogin::ContaBloqueada { segundos } if segundos > 0 && segundos <= 60
+    ));
     sqlx::query("UPDATE app.pessoa SET bloqueado_ate = NULL")
         .execute(&pool)
         .await
         .unwrap();
     assert_eq!(
-        autenticar(
-            &pool,
-            &common::chave_teste(),
-            "52998224725",
-            "senha-correta"
-        )
-        .await
-        .unwrap(),
-        ResultadoLogin::Sucesso { pessoa_id: 7 }
+        tentar_pessoa_7(&pool, "senha-correta").await,
+        ResultadoLogin::Sucesso {
+            pessoa_id: 7,
+            deve_trocar: false
+        }
     );
     let falhas: i32 = sqlx::query_scalar("SELECT falhas_login FROM app.pessoa WHERE id=7")
         .fetch_one(&pool)
@@ -262,7 +286,10 @@ async fn login_com_senha_importada_do_django_entra_com_hash_convertido() {
         )
         .await
         .unwrap(),
-        ResultadoLogin::Sucesso { pessoa_id: 8 }
+        ResultadoLogin::Sucesso {
+            pessoa_id: 8,
+            deve_trocar: false
+        }
     );
     common::limpar(&base, &nome).await;
     pool.close().await;
@@ -321,10 +348,11 @@ fn conversao_recusa_hash_que_nao_e_argon2id_do_django() {
     assert!(banco::hash_django_para_rust("pbkdf2_sha256$1000$sal$hash").is_err());
 }
 
-// Senha temporária (Django `deve_trocar_senha`): o login Rust não tem tela de troca, então recusa com a resposta
-// genérica mesmo com a senha certa (falha fechada). Sem a flag, a mesma senha entra: o caso feliz do controle.
+// Senha temporária (Django `deve_trocar_senha`, spec 021 F3): vigente, a senha certa entra só para a troca (o
+// middleware da sessão barra o resto) e a temporária não é consumida. Vencida ou sem prazo, recusa com a resposta
+// genérica e sem contar falha. Sem a flag, a mesma senha entra sem troca: o controle.
 #[tokio::test]
-async fn deve_trocar_senha_recusa_mesmo_com_senha_certa() {
+async fn deve_trocar_senha_vigente_entra_so_para_a_troca_e_nao_consome() {
     let (pool, base, nome) = common::banco_isolado().await;
     let convertido = banco::hash_django_para_rust(&hash_django_sintetico(SENHA_IMPORTADA)).unwrap();
     inserir_pessoa_com_hash(&pool, 8, &convertido).await;
@@ -341,8 +369,17 @@ async fn deve_trocar_senha_recusa_mesmo_com_senha_certa() {
         )
         .await
         .unwrap(),
-        ResultadoLogin::CredenciaisInvalidas
+        ResultadoLogin::Sucesso {
+            pessoa_id: 8,
+            deve_trocar: true
+        }
     );
+    let ainda_deve: bool =
+        sqlx::query_scalar("SELECT deve_trocar_senha FROM app.pessoa WHERE id = 8")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(ainda_deve, "o login não consome a senha temporária");
     sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = false WHERE id = 8")
         .execute(&pool)
         .await
@@ -356,7 +393,95 @@ async fn deve_trocar_senha_recusa_mesmo_com_senha_certa() {
         )
         .await
         .unwrap(),
-        ResultadoLogin::Sucesso { pessoa_id: 8 }
+        ResultadoLogin::Sucesso {
+            pessoa_id: 8,
+            deve_trocar: false
+        }
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Senha temporária vencida ou sem prazo: recusa com a resposta genérica, sem contar falha (falhas_login segue 0).
+#[tokio::test]
+async fn deve_trocar_senha_vencida_ou_sem_prazo_recusa_sem_contar_falha() {
+    for prazo in [Some(time::Duration::minutes(-1)), None] {
+        let (pool, base, nome) = common::banco_isolado().await;
+        let convertido =
+            banco::hash_django_para_rust(&hash_django_sintetico(SENHA_IMPORTADA)).unwrap();
+        inserir_pessoa_com_hash(&pool, 8, &convertido).await;
+        let ate = prazo.map(|dif| time::OffsetDateTime::now_utc() + dif);
+        sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = true, senha_temporaria_ate = $1 WHERE id = 8")
+            .bind(ate)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            autenticar(
+                &pool,
+                &common::chave_teste(),
+                "111.444.777-35",
+                SENHA_IMPORTADA
+            )
+            .await
+            .unwrap(),
+            ResultadoLogin::CredenciaisInvalidas,
+            "prazo {prazo:?}"
+        );
+        let falhas: i32 = sqlx::query_scalar("SELECT falhas_login FROM app.pessoa WHERE id = 8")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(falhas, 0, "prazo {prazo:?} não conta falha");
+        common::limpar(&base, &nome).await;
+        pool.close().await;
+    }
+}
+
+// Convite de CPF novo e titular de empresa nascem sem senha (`senha_hash` vazio) e com a troca obrigatória: o login
+// recusa com a resposta genérica, mesmo com uma senha forte. Quem entra é a pessoa que criou a senha pelo link.
+#[tokio::test]
+async fn cpf_novo_sem_senha_nao_entra_com_nenhuma_senha() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    inserir_pessoa_com_hash(&pool, 8, "").await;
+    sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = true WHERE id = 8")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            "senha-forte-de-teste-2026"
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::CredenciaisInvalidas
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Sem a troca obrigatória, o `senha_hash` vazio sozinho precisa recusar: nenhuma senha entra sem hash utilizável.
+#[tokio::test]
+async fn senha_hash_vazio_recusa_mesmo_sem_troca_obrigatoria() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    inserir_pessoa_com_hash(&pool, 8, "").await;
+    sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = false WHERE id = 8")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            "senha-forte-de-teste-2026"
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::CredenciaisInvalidas
     );
     common::limpar(&base, &nome).await;
     pool.close().await;
@@ -372,7 +497,7 @@ async fn quinta_falha_grava_conta_bloqueada_na_auditoria() {
             .unwrap();
     }
     let antes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM app.evento_auditoria WHERE pessoa_id = 7 AND acao = 'conta_bloqueada'",
+        "SELECT count(*) FROM app.evento_auditoria WHERE pessoa_id IS NULL AND alvo_tipo = 'Pessoa' AND alvo_id = 7 AND acao = 'conta_bloqueada'",
     )
     .fetch_one(&pool)
     .await
@@ -382,7 +507,7 @@ async fn quinta_falha_grava_conta_bloqueada_na_auditoria() {
         .await
         .unwrap();
     let depois: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM app.evento_auditoria WHERE pessoa_id = 7 AND acao = 'conta_bloqueada'",
+        "SELECT count(*) FROM app.evento_auditoria WHERE pessoa_id IS NULL AND alvo_tipo = 'Pessoa' AND alvo_id = 7 AND acao = 'conta_bloqueada'",
     )
     .fetch_one(&pool)
     .await

@@ -1,12 +1,12 @@
 {
-  "description": "Hooks do phati para executar UserPromptSubmit e PreToolUse no Codex CLI.",
+  "description": "Hooks do phati para executar UserPromptSubmit, PreToolUse, PostToolUse e Stop no Codex CLI.",
   "hooks": {
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "node /home/ubuntu/phati-dev/.claude/hooks/codex-userpromptsubmit.js",
+            "command": "node __PHATI_RAIZ__/.claude/hooks/codex-userpromptsubmit.js",
             "timeout": 30,
             "statusMessage": "Registrando governança do phati"
           }
@@ -19,9 +19,34 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node /home/ubuntu/phati-dev/.claude/hooks/codex-pretooluse.js",
+            "command": "node __PHATI_RAIZ__/.claude/hooks/codex-pretooluse.js",
             "timeout": 30,
             "statusMessage": "Aplicando governança do phati"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node __PHATI_RAIZ__/.claude/hooks/codex-posttooluse.js",
+            "timeout": 30,
+            "statusMessage": "Aplicando governança do phati"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node __PHATI_RAIZ__/.claude/hooks/codex-stop.js",
+            "timeout": 30,
+            "statusMessage": "Conferindo encerramento do phati"
           }
         ]
       }
