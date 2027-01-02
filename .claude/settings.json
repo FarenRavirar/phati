@@ -276,7 +276,6 @@
   },
   "enabledMcpjsonServers": ["context7", "phati-executor"],
   "disabledMcpjsonServers": ["magic"],
-  "enableAllProjectMcpServers": true,
   "outputStyle": "Concise",
   "agent": "orquestrador"
 }
